@@ -1,0 +1,418 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { loadAiSettings, loadStoredGeminiApiKey } from "./aiStore";
+import {
+  EMAIL_DRAFT_RESPONSE_SCHEMA,
+  GEMINI_MODEL,
+  SIGNATURE_AUDIT_RESPONSE_SCHEMA,
+  buildAuditPrompt,
+  buildCommandSystemInstruction,
+  buildInteractionsTools,
+  extractInteractionResult,
+  parseSignatureAuditResponse,
+} from "./aiTools";
+import { formatGeminiError, loadGenAiModule } from "./genAiLoader";
+import { searchGmailAttachments } from "./gmailClient";
+import { searchLocalFilesWithAi } from "./localFileFinder";
+import { isPathWithinApprovedFolders } from "./localFileFinderLogic";
+import { searchOutlookAttachments } from "./outlookClient";
+import type {
+  AiActionCall,
+  AiAuditResult,
+  AiCommandMessage,
+  AiCommandResponse,
+  AiDocumentContext,
+  AiLocalFileMatch,
+  OutlookAttachmentItem,
+} from "./types";
+
+const INLINE_PDF_BYTE_LIMIT = 14 * 1024 * 1024;
+const MAX_PDF_BYTE_LIMIT = 50 * 1024 * 1024;
+
+interface PreparedPdfInput {
+  block: Record<string, unknown>;
+  cleanup: () => Promise<void>;
+}
+
+async function preparePdfDocumentBlock(
+  ai: InstanceType<Awaited<ReturnType<typeof loadGenAiModule>>["GoogleGenAI"]>,
+  bytes: Uint8Array,
+  filename: string
+): Promise<PreparedPdfInput> {
+  if (bytes.byteLength <= INLINE_PDF_BYTE_LIMIT) {
+    return {
+      block: {
+        type: "document",
+        data: Buffer.from(bytes).toString("base64"),
+        mime_type: "application/pdf",
+      },
+      cleanup: async () => {},
+    };
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brokerpdf-ai-"));
+  const safeName = path.basename(filename || "document.pdf").replace(/[^a-zA-Z0-9._-]/g, "_");
+  const tmpFile = path.join(tmpDir, safeName.endsWith(".pdf") ? safeName : `${safeName}.pdf`);
+  fs.writeFileSync(tmpFile, Buffer.from(bytes));
+
+  let uploadedName: string | undefined;
+  try {
+    const uploaded = await ai.files.upload({
+      file: tmpFile,
+      config: { mimeType: "application/pdf" },
+    });
+    uploadedName = uploaded.name;
+
+    // Wait briefly if file state is PROCESSING
+    let activeFile = uploaded;
+    let attempts = 0;
+    while (activeFile.state === "PROCESSING" && uploadedName && attempts < 15) {
+      await new Promise((r) => setTimeout(r, 1000));
+      activeFile = await ai.files.get({ name: uploadedName });
+      attempts += 1;
+    }
+
+    return {
+      block: {
+        type: "document",
+        uri: activeFile.uri,
+        mime_type: activeFile.mimeType || "application/pdf",
+      },
+      cleanup: async () => {
+        if (uploadedName) {
+          await ai.files.delete({ name: uploadedName }).catch(() => {});
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      },
+    };
+  } catch (err) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+export async function testGeminiConnection(
+  candidateApiKey?: string
+): Promise<{ ok: boolean; model?: string; error?: string }> {
+  const apiKey = candidateApiKey?.trim() || loadStoredGeminiApiKey();
+  if (!apiKey) {
+    return { ok: false, error: "Paste your Gemini API key first." };
+  }
+
+  try {
+    const { GoogleGenAI } = await loadGenAiModule();
+    const ai = new GoogleGenAI({ apiKey });
+    await ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: "Reply with OK.",
+      store: false,
+    });
+    return { ok: true, model: GEMINI_MODEL };
+  } catch (err) {
+    return { ok: false, error: formatGeminiError(err) };
+  }
+}
+
+export async function runSignatureAudit(payload: {
+  bytes: Uint8Array;
+  documentName: string;
+  totalPages: number;
+  thorough?: boolean;
+}): Promise<AiAuditResult> {
+  const apiKey = loadStoredGeminiApiKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      documentName: payload.documentName,
+      totalPagesAudited: payload.totalPages,
+      clean: false,
+      summary: "Gemini API key is not configured.",
+      findings: [],
+      error: "Add your Gemini API key in AI Settings first.",
+    };
+  }
+
+  if (payload.bytes.byteLength > MAX_PDF_BYTE_LIMIT) {
+    return {
+      ok: false,
+      documentName: payload.documentName,
+      totalPagesAudited: payload.totalPages,
+      clean: false,
+      summary: "File exceeds Gemini's 50 MB PDF limit.",
+      findings: [],
+      error: "Use Compress in the top bar to shrink this PDF under 50 MB, then run the audit again.",
+    };
+  }
+
+  let prepared: PreparedPdfInput | null = null;
+  try {
+    const { GoogleGenAI } = await loadGenAiModule();
+    const ai = new GoogleGenAI({ apiKey });
+    prepared = await preparePdfDocumentBlock(ai, payload.bytes, payload.documentName);
+
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      store: false,
+      system_instruction:
+        "You are a sharp real estate brokerage transaction coordinator & contract auditor. Inspect every page accurately and report only genuine missing signatures, margin initials beside counter-offer edits/strikethroughs, dates, or required Buyer/Seller/Broker disclosure acknowledgments.",
+      input: [
+        prepared.block,
+        {
+          type: "text",
+          text: buildAuditPrompt(
+            payload.documentName,
+            payload.totalPages,
+            Boolean(payload.thorough)
+          ),
+        },
+      ],
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: SIGNATURE_AUDIT_RESPONSE_SCHEMA,
+      },
+    } as never);
+
+    const extracted = extractInteractionResult(interaction);
+    const rawJson = extracted.replyText || (interaction as { output_text?: string }).output_text || "";
+    return parseSignatureAuditResponse(rawJson, payload.documentName, payload.totalPages);
+  } catch (err) {
+    const msg = formatGeminiError(err);
+    return {
+      ok: false,
+      documentName: payload.documentName,
+      totalPagesAudited: payload.totalPages,
+      clean: false,
+      summary: "Signature audit failed.",
+      findings: [],
+      error: msg,
+    };
+  } finally {
+    if (prepared) {
+      await prepared.cleanup().catch(() => {});
+    }
+  }
+}
+
+export async function runAiCommand(payload: {
+  prompt: string;
+  history: AiCommandMessage[];
+  docContext: AiDocumentContext;
+  pdfBytes?: Uint8Array;
+}): Promise<AiCommandResponse> {
+  const apiKey = loadStoredGeminiApiKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      replyText: "",
+      actions: [],
+      error: "Add your Gemini API key in AI Settings first.",
+    };
+  }
+
+  const settings = loadAiSettings();
+  let prepared: PreparedPdfInput | null = null;
+
+  try {
+    const { GoogleGenAI } = await loadGenAiModule();
+    const ai = new GoogleGenAI({ apiKey });
+
+    const recentTurns = payload.history.slice(-8).map((msg) => ({
+      role: msg.role === "assistant" ? "model" : "user",
+      content: msg.text,
+    }));
+
+    const userContent: Array<Record<string, unknown>> = [];
+    if (payload.pdfBytes && payload.pdfBytes.byteLength > 0) {
+      if (payload.pdfBytes.byteLength <= MAX_PDF_BYTE_LIMIT) {
+        prepared = await preparePdfDocumentBlock(
+          ai,
+          payload.pdfBytes,
+          payload.docContext.documentName
+        );
+        userContent.push(prepared.block);
+      }
+    }
+    userContent.push({ type: "text", text: payload.prompt });
+
+    const inputPayload =
+      recentTurns.length > 0
+        ? [...recentTurns, { role: "user", content: userContent }]
+        : userContent;
+
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      store: false,
+      system_instruction: buildCommandSystemInstruction(payload.docContext),
+      input: inputPayload,
+      tools: buildInteractionsTools(settings.enableWebSearch),
+    } as never);
+
+    const { replyText, actions } = extractInteractionResult(interaction);
+
+    // Handle local search, Gmail search, and Outlook search right in main process
+    let localFiles: AiLocalFileMatch[] | undefined;
+    let outlookAttachments: OutlookAttachmentItem[] | undefined;
+    let gmailAttachments: OutlookAttachmentItem[] | undefined;
+    let emailSearchNotice = "";
+    const filteredActions: AiActionCall[] = [];
+
+    for (const action of actions) {
+      if (action.name === "search_local_files") {
+        const query = String(action.args.query ?? payload.prompt).trim();
+        const found = await searchLocalFilesWithAi(query, settings.searchFolders, apiKey);
+        localFiles = found.matches;
+      } else if (action.name === "search_gmail_emails") {
+        const query = String(action.args.query ?? payload.prompt).trim();
+        const res = await searchGmailAttachments(query);
+        if (!res.ok) {
+          emailSearchNotice =
+            res.error || "Connect Gmail in Email & Drive first to search Gmail attachments.";
+        } else {
+          gmailAttachments = res.items;
+        }
+      } else if (action.name === "search_outlook_emails") {
+        const query = String(action.args.query ?? payload.prompt).trim();
+        const res = await searchOutlookAttachments(query);
+        if (!res.ok) {
+          emailSearchNotice =
+            res.error ||
+            "Sign in with Microsoft 365 first (Email & Drive) to search Outlook email attachments.";
+        } else {
+          outlookAttachments = res.items;
+        }
+      } else if (action.name === "open_local_file") {
+        const filePath = String(action.args.filePath ?? "");
+        if (isPathWithinApprovedFolders(filePath, settings.searchFolders)) {
+          filteredActions.push(action);
+        }
+      } else {
+        filteredActions.push(action);
+      }
+    }
+
+    const emailItems = gmailAttachments || outlookAttachments;
+    const providerName = gmailAttachments ? "Gmail" : "Outlook";
+
+    let finalReply = replyText;
+    if (emailSearchNotice) {
+      finalReply = emailSearchNotice;
+    } else if (emailItems) {
+      if (emailItems.length === 0) {
+        finalReply = `I checked your ${providerName} inbox and didn't find any emails with matching document attachments.`;
+      } else {
+        try {
+          const listing = emailItems
+            .slice(0, 10)
+            .map(
+              (a, i) =>
+                `[${i + 1}] "${a.name}" | Subject: "${a.subject}" | From: ${a.fromName} <${a.fromEmail}> | Date: ${a.receivedDateTime.slice(0, 10)}`
+            )
+            .join("\n");
+          const followUp = await ai.interactions.create({
+            model: GEMINI_MODEL,
+            store: false,
+            input: `The user asked: "${payload.prompt}"\n\nHere are the matching ${providerName} email attachments found:\n${listing}\n\nAnswer the user concisely in 1-2 plain-English sentences confirming who sent what and when, and remind them they can click Open or + Insert on any attachment below.`,
+          });
+          const summaryRes = extractInteractionResult(followUp);
+          if (summaryRes.replyText) {
+            finalReply = summaryRes.replyText;
+          }
+        } catch {
+          // Keep clean fallback text below
+        }
+        if (!finalReply) {
+          finalReply = `Found ${emailItems.length} matching ${providerName} attachment${emailItems.length === 1 ? "" : "s"}:`;
+        }
+      }
+    } else if (!finalReply && localFiles) {
+      finalReply =
+        localFiles.length > 0
+          ? `Found ${localFiles.length} matching file${localFiles.length === 1 ? "" : "s"} in your approved folders:`
+          : "I couldn't find a matching file in your approved folders. You can add another folder in AI Settings.";
+    }
+
+    return {
+      ok: true,
+      replyText: finalReply,
+      actions: filteredActions,
+      ...(localFiles ? { localFiles } : {}),
+      ...(outlookAttachments ? { outlookAttachments } : {}),
+      ...(gmailAttachments ? { gmailAttachments } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      replyText: "",
+      actions: [],
+      error: formatGeminiError(err),
+    };
+  } finally {
+    if (prepared) {
+      await prepared.cleanup().catch(() => {});
+    }
+  }
+}
+
+export async function draftEmailWithAi(payload: {
+  instructions: string;
+  documentName?: string;
+  currentSummary?: string;
+}): Promise<{
+  ok: boolean;
+  to?: string[];
+  cc?: string[];
+  subject?: string;
+  body?: string;
+  error?: string;
+}> {
+  const apiKey = loadStoredGeminiApiKey();
+  if (!apiKey) {
+    return { ok: false, error: "Add your Gemini API key in AI Settings first." };
+  }
+
+  try {
+    const { GoogleGenAI } = await loadGenAiModule();
+    const ai = new GoogleGenAI({ apiKey });
+    const prompt = [
+      "Write a crisp, professional real estate brokerage email draft based on the user's instructions.",
+      payload.documentName ? `Attached document filename: "${payload.documentName}"` : "",
+      payload.currentSummary ? `Context: ${payload.currentSummary}` : "",
+      `User instructions: ${payload.instructions}`,
+      "Do NOT invent recipient email addresses that weren't mentioned; leave 'to' and 'cc' empty unless addresses were stated.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      store: false,
+      input: prompt,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: EMAIL_DRAFT_RESPONSE_SCHEMA,
+      },
+    } as never);
+
+    const extracted = extractInteractionResult(interaction);
+    const raw = extracted.replyText || (interaction as { output_text?: string }).output_text || "";
+    const parsed = JSON.parse(raw) as {
+      to?: unknown[];
+      cc?: unknown[];
+      subject?: string;
+      body?: string;
+    };
+
+    return {
+      ok: true,
+      to: Array.isArray(parsed.to) ? parsed.to.map(String).filter(Boolean) : [],
+      cc: Array.isArray(parsed.cc) ? parsed.cc.map(String).filter(Boolean) : [],
+      subject: String(parsed.subject || payload.documentName || "Closing Documents"),
+      body: String(parsed.body || ""),
+    };
+  } catch (err) {
+    return { ok: false, error: formatGeminiError(err) };
+  }
+}

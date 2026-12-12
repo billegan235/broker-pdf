@@ -1,0 +1,43 @@
+appId: com.brokerpdf.desktop
+productName: Broker PDF
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+publish:
+  provider: github
+  owner: billegan235
+  repo: broker-pdf
+  releaseType: release
+fileAssociations:
+  - ext: pdf
+    name: PDF Document
+    description: Portable Document Format
+    role: Editor
+    mimeType: application/pdf
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    NSMicrophoneUsageDescription: Broker PDF uses your microphone only when you click the Mic button to talk to Smart AI Mode.
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: PDF Document
+        CFBundleTypeRole: Editor
+        LSHandlerRank: Alternate
+        LSItemContentTypes:
+          - com.adobe.pdf
+        CFBundleTypeExtensions:
+          - pdf
+win:
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true

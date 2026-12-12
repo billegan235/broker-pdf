@@ -1,0 +1,47 @@
+{
+  "name": "broker-pdf",
+  "version": "1.0.0",
+  "description": "Fast Mac & Windows real estate PDF editor, counter-offer studio, cloud sync & E-Sign desktop app",
+  "main": "dist-electron/main.js",
+  "author": "Broker PDF",
+  "license": "MIT",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:127.0.0.1:5176 && npm run build:electron && electron .\"",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "pack:mac": "npm run build && npx electron-builder --mac --dir",
+    "dist:mac": "npm run build && npx electron-builder --mac dmg --publish never",
+    "dist:win": "npm run build && npx electron-builder --win nsis --publish never",
+    "publish:mac": "npm run build && npx electron-builder --mac --publish always",
+    "publish:win": "npm run build && npx electron-builder --win --publish always"
+  },
+  "dependencies": {
+    "@google/genai": "^3.9.0",
+    "electron-updater": "^6.8.11",
+    "heic-convert": "^2.1.0",
+    "lucide-react": "^0.510.0",
+    "mammoth": "^1.13.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.16.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "concurrently": "^9.1.2",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4",
+    "wait-on": "^8.0.3"
+  }
+}

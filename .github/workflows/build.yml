@@ -1,0 +1,92 @@
+name: Build Broker PDF (Mac & Windows)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+
+  prepare-release:
+    needs: [verify]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Broker PDF $TAG" --notes-file README.md
+
+  build-mac:
+    needs: [prepare-release]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: npm run publish:mac
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: npm run dist:mac
+      - name: Verify macOS bundle signature
+        run: codesign --verify --deep --strict --verbose=2 "release/mac-arm64/Broker PDF.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Broker-PDF-mac
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/latest-mac.yml
+
+  build-windows:
+    needs: [prepare-release]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: npm run publish:win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Broker-PDF-windows
+          path: |
+            release/*.exe
+            release/latest.yml

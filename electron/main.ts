@@ -1,0 +1,1215 @@
+import fs from "node:fs";
+import path from "node:path";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from "electron";
+import { AiLiveSessionManager } from "./aiLiveSession";
+import { draftEmailWithAi, runAiCommand, runSignatureAudit, testGeminiConnection } from "./aiService";
+import {
+  clearStoredGeminiApiKey,
+  getAiStatus,
+  saveAiSettings,
+  saveStoredGeminiApiKey,
+} from "./aiStore";
+import {
+  createCollabLink,
+  deleteDealFolder,
+  deleteDisclosureTemplate,
+  deleteSyncedDoc,
+  downloadDisclosureTemplate,
+  downloadESignPdf,
+  fetchCloudPublicConfig,
+  getCloudProfile,
+  listDealFolders,
+  listDisclosureTemplates,
+  listESignEnvelopes,
+  listSyncedDocs,
+  openInESignStudio,
+  pullSyncedDoc,
+  pushSyncedDoc,
+  saveCloudProfile,
+  saveDealFolder,
+  signInCloudWithPasscode,
+  uploadDisclosureTemplate,
+  voidESignEnvelope,
+} from "./brokerCloudClient";
+import {
+  clearStoredCloudSession,
+  getStoredCloudStatus,
+  saveCloudUrl,
+} from "./brokerCloudStore";
+import { convertFileToSource } from "./converter";
+import { classifyFileExtension, SUPPORTED_EXTENSIONS } from "./converterLogic";
+import {
+  createGmailDraft,
+  downloadGmailAttachment,
+  downloadGoogleDriveFile,
+  searchGmailAttachments,
+  searchGoogleDriveFiles,
+  signInWithGoogle,
+} from "./gmailClient";
+import { clearGmailTokens, getGmailStatus } from "./gmailStore";
+import { searchLocalFilesWithAi } from "./localFileFinder";
+import {
+  createOutlookDraft,
+  downloadOneDriveFile,
+  downloadOutlookAttachment,
+  searchOneDriveFiles,
+  searchOutlookAttachments,
+  signInWithMicrosoft,
+} from "./outlookClient";
+import { clearOutlookTokens, getOutlookStatus } from "./outlookStore";
+import {
+  MAX_RECENT_FILES,
+  formatRecentFolder,
+  removeRecentFile,
+  sanitizeRecentFiles,
+  upsertRecentFile,
+} from "./recentsLogic";
+import {
+  checkForUpdates,
+  downloadUpdate,
+  getUpdateStatus,
+  initAutoUpdater,
+  installUpdate,
+  openReleasesPage,
+} from "./updater";
+import type {
+  AiCommandMessage,
+  AiDocumentContext,
+  AiSettings,
+  BrokerDealFolder,
+  OpenFileResult,
+  OutlookDraftPayload,
+  PageSourceFileResult,
+  RecentFileEntry,
+  SavedStamp,
+} from "./types";
+
+const isDev = Boolean(process.env.VITE_DEV_SERVER_URL) || !app.isPackaged;
+const DEV_URL = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5176";
+const IS_WIN = process.platform === "win32";
+
+interface WindowEntry {
+  win: BrowserWindow;
+  ready: boolean;
+  pendingItems: Array<
+    { kind: "path"; filePath: string } | { kind: "file"; file: OpenFileResult }
+  >;
+}
+
+const windows = new Map<number, WindowEntry>();
+let lastFocusedWindowId: number | null = null;
+const startupPendingPaths: string[] = [];
+
+const aiLiveManager = new AiLiveSessionManager();
+
+function getTargetWindowEntry(): WindowEntry | null {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed()) {
+    const entry = windows.get(focused.id);
+    if (entry) return entry;
+  }
+  if (lastFocusedWindowId !== null) {
+    const entry = windows.get(lastFocusedWindowId);
+    if (entry && !entry.win.isDestroyed()) return entry;
+  }
+  for (const entry of windows.values()) {
+    if (!entry.win.isDestroyed()) return entry;
+  }
+  return null;
+}
+
+function extractSupportedPathsFromArgv(argv: string[]): string[] {
+  return argv.filter((arg) => {
+    if (!arg || arg.startsWith("-")) return false;
+    return classifyFileExtension(arg) !== "unsupported" && fs.existsSync(arg);
+  });
+}
+
+function getRecentsFilePath(): string {
+  return path.join(app.getPath("userData"), "recent-files.json");
+}
+
+function loadRecentFiles(): RecentFileEntry[] {
+  try {
+    const fp = getRecentsFilePath();
+    if (!fs.existsSync(fp)) return [];
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8")) as unknown;
+    return sanitizeRecentFiles(parsed, MAX_RECENT_FILES, IS_WIN);
+  } catch {
+    return [];
+  }
+}
+
+function broadcastRecentFiles(entries: RecentFileEntry[]): void {
+  for (const entry of windows.values()) {
+    if (!entry.win.isDestroyed()) {
+      entry.win.webContents.send("recents:updated", entries);
+    }
+  }
+}
+
+function saveRecentFiles(entries: RecentFileEntry[]): void {
+  try {
+    const fp = getRecentsFilePath();
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(fp, JSON.stringify(entries, null, 2), "utf8");
+  } catch {
+    // Ignore disk write failure on read-only environments
+  }
+  buildAppMenu();
+  broadcastRecentFiles(entries);
+}
+
+function recordRecentFile(filePath: string, name?: string): RecentFileEntry[] {
+  const trimmed = filePath.trim();
+  if (!trimmed) return loadRecentFiles();
+  const next = upsertRecentFile(
+    loadRecentFiles(),
+    trimmed,
+    name,
+    Date.now(),
+    MAX_RECENT_FILES,
+    IS_WIN
+  );
+  saveRecentFiles(next);
+  try {
+    app.addRecentDocument(trimmed);
+  } catch {
+    // Ignore unsupported OS recent document hook
+  }
+  return next;
+}
+
+function removeMissingRecentFile(filePath: string): RecentFileEntry[] {
+  const next = removeRecentFile(loadRecentFiles(), filePath, IS_WIN);
+  saveRecentFiles(next);
+  return next;
+}
+
+function clearRecentFiles(): void {
+  saveRecentFiles([]);
+  try {
+    app.clearRecentDocuments();
+  } catch {
+    // Ignore unsupported OS clear hook
+  }
+}
+
+async function readAndConvertPath(
+  filePath: string,
+  recordRecent = true
+): Promise<PageSourceFileResult | null> {
+  try {
+    const buf = fs.readFileSync(filePath);
+    const res = await convertFileToSource({
+      name: path.basename(filePath),
+      bytes: new Uint8Array(buf),
+      filePath,
+    });
+    if (recordRecent) {
+      recordRecentFile(filePath, path.basename(filePath));
+    }
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+async function dispatchExternalFile(filePath: string): Promise<void> {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  const target = getTargetWindowEntry();
+  if (!target) {
+    startupPendingPaths.push(filePath);
+    if (app.isReady()) {
+      createWindow();
+    }
+    return;
+  }
+  if (!target.ready) {
+    target.pendingItems.push({ kind: "path", filePath });
+    return;
+  }
+  const file = await readAndConvertPath(filePath);
+  if (file) {
+    target.win.webContents.send("file:opened-external", file);
+    if (target.win.isMinimized()) target.win.restore();
+    target.win.focus();
+  }
+}
+
+async function flushWindowPending(entry: WindowEntry): Promise<void> {
+  if (!entry.ready || entry.win.isDestroyed()) return;
+  while (startupPendingPaths.length > 0) {
+    const nextPath = startupPendingPaths.shift();
+    if (nextPath && fs.existsSync(nextPath)) {
+      const file = await readAndConvertPath(nextPath);
+      if (file && !entry.win.isDestroyed()) {
+        entry.win.webContents.send("file:opened-external", file);
+      }
+    }
+  }
+  while (entry.pendingItems.length > 0) {
+    const item = entry.pendingItems.shift();
+    if (!item) continue;
+    if (item.kind === "file") {
+      entry.win.webContents.send("file:opened-external", item.file);
+    } else if (fs.existsSync(item.filePath)) {
+      const file = await readAndConvertPath(item.filePath);
+      if (file && !entry.win.isDestroyed()) {
+        entry.win.webContents.send("file:opened-external", file);
+      }
+    }
+  }
+}
+
+function sendMenuCommand(cmd: string): void {
+  const target = getTargetWindowEntry();
+  if (target && target.ready && !target.win.isDestroyed()) {
+    target.win.webContents.send("menu:command", cmd);
+    return;
+  }
+  if (cmd === "open" && app.isReady() && windows.size === 0) {
+    createWindow();
+  }
+}
+
+function buildAppMenu(): void {
+  const isMac = process.platform === "darwin";
+  const recentFiles = loadRecentFiles();
+  const recentSubmenu: Electron.MenuItemConstructorOptions[] =
+    recentFiles.length > 0
+      ? recentFiles.map((entry) => {
+          const folder = formatRecentFolder(entry.path);
+          return {
+            label: folder ? `${entry.name}  —  ${folder}` : entry.name,
+            click: () => {
+              if (!fs.existsSync(entry.path)) {
+                removeMissingRecentFile(entry.path);
+                return;
+              }
+              void dispatchExternalFile(entry.path);
+            },
+          };
+        })
+      : [{ label: "No Recent Files", enabled: false }];
+  recentSubmenu.push(
+    { type: "separator" },
+    {
+      label: "Clear Recents",
+      enabled: recentFiles.length > 0,
+      click: () => clearRecentFiles(),
+    }
+  );
+
+  const template: Electron.MenuItemConstructorOptions[] = [
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: "about" as const },
+              {
+                label: "Check for Updates…",
+                click: () => {
+                  checkForUpdates(true).catch(() => {});
+                },
+              },
+              { type: "separator" as const },
+              {
+                label: "Deal Folders & Cloud Sync Settings…",
+                accelerator: "CmdOrCtrl+,",
+                click: () => sendMenuCommand("toggle-cloud-sync"),
+              },
+              {
+                label: "Security, ESIGN/UETA & Compliance…",
+                click: () => sendMenuCommand("open-security"),
+              },
+              {
+                label: "Smart AI Settings…",
+                click: () => sendMenuCommand("ai-settings"),
+              },
+              { type: "separator" as const },
+              { role: "services" as const },
+              { type: "separator" as const },
+              { role: "hide" as const },
+              { role: "hideOthers" as const },
+              { role: "unhide" as const },
+              { type: "separator" as const },
+              { role: "quit" as const },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: "File",
+      submenu: [
+        {
+          label: "New Window",
+          accelerator: "CmdOrCtrl+N",
+          click: () => {
+            createWindow();
+          },
+        },
+        {
+          label: "Open PDF in New Tab…",
+          accelerator: "CmdOrCtrl+O",
+          click: () => sendMenuCommand("open"),
+        },
+        {
+          label: "Open Recent",
+          submenu: recentSubmenu,
+        },
+        {
+          label: "Deal Folders, Disclosures & E-Sign…",
+          accelerator: "CmdOrCtrl+E",
+          click: () => sendMenuCommand("toggle-cloud-sync"),
+        },
+        {
+          label: "Gmail, Outlook, Drive & OneDrive…",
+          accelerator: "CmdOrCtrl+Shift+M",
+          click: () => sendMenuCommand("toggle-email-cloud"),
+        },
+        { type: "separator" },
+        {
+          label: "Save",
+          accelerator: "CmdOrCtrl+S",
+          click: () => sendMenuCommand("save"),
+        },
+        {
+          label: "Save As…",
+          accelerator: "CmdOrCtrl+Shift+S",
+          click: () => sendMenuCommand("save-as"),
+        },
+        {
+          label: "Push to Broker Cloud Sync…",
+          accelerator: "CmdOrCtrl+Alt+S",
+          click: () => sendMenuCommand("push-cloud-sync"),
+        },
+        {
+          label: "Send Current PDF for E-Sign…",
+          accelerator: "CmdOrCtrl+Shift+E",
+          click: () => sendMenuCommand("send-esign"),
+        },
+        { type: "separator" },
+        {
+          label: "Email PDF…",
+          click: () => sendMenuCommand("email"),
+        },
+        { type: "separator" },
+        {
+          label: "Close Tab",
+          accelerator: "CmdOrCtrl+W",
+          click: () => sendMenuCommand("close-tab"),
+        },
+        {
+          label: "Close Window",
+          accelerator: "CmdOrCtrl+Shift+W",
+          role: "close",
+        },
+        ...(isMac ? [] : [{ role: "quit" as const }]),
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        {
+          label: "Undo",
+          accelerator: "CmdOrCtrl+Z",
+          click: () => sendMenuCommand("undo"),
+        },
+        {
+          label: "Redo",
+          accelerator: "CmdOrCtrl+Shift+Z",
+          click: () => sendMenuCommand("redo"),
+        },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        {
+          label: "Fit to Width (Single-Page Scroll)",
+          accelerator: "CmdOrCtrl+9",
+          click: () => sendMenuCommand("fit-width"),
+        },
+        {
+          label: "Zoom In",
+          accelerator: "CmdOrCtrl+=",
+          click: () => sendMenuCommand("zoom-in"),
+        },
+        {
+          label: "Zoom Out",
+          accelerator: "CmdOrCtrl+-",
+          click: () => sendMenuCommand("zoom-out"),
+        },
+        { type: "separator" },
+        {
+          label: "Toggle Page Thumbnails",
+          accelerator: "CmdOrCtrl+B",
+          click: () => sendMenuCommand("toggle-thumbnails"),
+        },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+        ...(isDev ? [{ role: "toggleDevTools" as const }] : []),
+      ],
+    },
+    {
+      label: "Tools",
+      submenu: [
+        {
+          label: "Replace Current Page…",
+          accelerator: "CmdOrCtrl+R",
+          click: () => sendMenuCommand("replace-page"),
+        },
+        {
+          label: "Insert Pages from File…",
+          click: () => sendMenuCommand("insert-pages"),
+        },
+        {
+          label: "Assemble From 2nd PDF…",
+          click: () => sendMenuCommand("open-assemble"),
+        },
+        { type: "separator" },
+        {
+          label: "Clean Up Doc & Remove Blanks…",
+          click: () => sendMenuCommand("open-scan-cleanup"),
+        },
+        {
+          label: "Compress Under Target MB…",
+          click: () => sendMenuCommand("open-compress"),
+        },
+        {
+          label: "Manage Signatures & Stamps…",
+          click: () => sendMenuCommand("open-stamps"),
+        },
+        { type: "separator" },
+        {
+          label: "Smart AI Command Bar…",
+          accelerator: "CmdOrCtrl+K",
+          click: () => sendMenuCommand("open-ai"),
+        },
+        {
+          label: "Run Contract & Initials Audit",
+          click: () => sendMenuCommand("ai-signature-audit"),
+        },
+        {
+          label: "Security, ESIGN/UETA & Compliance…",
+          click: () => sendMenuCommand("open-security"),
+        },
+        {
+          label: "Smart AI Settings…",
+          click: () => sendMenuCommand("ai-settings"),
+        },
+      ],
+    },
+    {
+      label: "Window",
+      submenu: [
+        {
+          label: "Next Tab",
+          accelerator: "Ctrl+Tab",
+          click: () => sendMenuCommand("next-tab"),
+        },
+        {
+          label: "Previous Tab",
+          accelerator: "Ctrl+Shift+Tab",
+          click: () => sendMenuCommand("prev-tab"),
+        },
+        { type: "separator" },
+        {
+          label: "New Window",
+          click: () => {
+            createWindow();
+          },
+        },
+        { type: "separator" },
+        { role: "minimize" },
+        { role: "zoom" },
+        ...(isMac ? [{ type: "separator" as const }, { role: "front" as const }] : []),
+      ],
+    },
+    {
+      label: "Help",
+      submenu: [
+        {
+          label: "Check for Updates…",
+          click: () => {
+            checkForUpdates(true).catch(() => {});
+          },
+        },
+        {
+          label: "View Releases on GitHub",
+          click: () => openReleasesPage(),
+        },
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function createWindow(initialFile?: OpenFileResult): BrowserWindow {
+  const focused = BrowserWindow.getFocusedWindow();
+  let x: number | undefined;
+  let y: number | undefined;
+  if (focused && !focused.isDestroyed()) {
+    const [fx, fy] = focused.getPosition();
+    x = fx + 28;
+    y = fy + 28;
+  }
+
+  const win = new BrowserWindow({
+    width: 1340,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    ...(x !== undefined && y !== undefined ? { x, y } : {}),
+    title: "Broker PDF",
+    backgroundColor: "#020617",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  const entry: WindowEntry = {
+    win,
+    ready: false,
+    pendingItems: initialFile ? [{ kind: "file", file: initialFile }] : [],
+  };
+  const winId = win.id;
+  windows.set(winId, entry);
+  lastFocusedWindowId = winId;
+
+  if (isDev) {
+    win.loadURL(DEV_URL);
+  } else {
+    win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  }
+
+  // Native right-click Cut / Copy / Paste menu for all inputs & text selections
+  win.webContents.on("context-menu", (_event, params) => {
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    if (params.isEditable) {
+      items.push(
+        { role: "cut", enabled: params.editFlags.canCut },
+        { role: "copy", enabled: params.editFlags.canCopy },
+        { role: "paste", enabled: params.editFlags.canPaste },
+        { type: "separator" },
+        { role: "selectAll", enabled: params.editFlags.canSelectAll }
+      );
+    } else if (params.selectionText && params.selectionText.trim()) {
+      items.push({ role: "copy" });
+    }
+    if (items.length > 0) {
+      Menu.buildFromTemplate(items).popup({ window: win });
+    }
+  });
+
+  // Open external links (such as Google AI Studio) in the system browser
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  win.on("focus", () => {
+    lastFocusedWindowId = winId;
+  });
+
+  win.on("closed", () => {
+    void aiLiveManager.stop(winId);
+    windows.delete(winId);
+    if (lastFocusedWindowId === winId) {
+      const remaining = Array.from(windows.keys());
+      lastFocusedWindowId = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+    }
+  });
+
+  return win;
+}
+
+// Capture macOS double-click file launches even before ready
+app.on("open-file", (event, filePath) => {
+  event.preventDefault();
+  if (classifyFileExtension(filePath) !== "unsupported") {
+    void dispatchExternalFile(filePath);
+  }
+});
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv) => {
+    const files = extractSupportedPathsFromArgv(argv);
+    for (const filePath of files) {
+      void dispatchExternalFile(filePath);
+    }
+    const target = getTargetWindowEntry();
+    if (target && !target.win.isDestroyed()) {
+      if (target.win.isMinimized()) target.win.restore();
+      target.win.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    for (const filePath of extractSupportedPathsFromArgv(process.argv)) {
+      startupPendingPaths.push(filePath);
+    }
+
+    buildAppMenu();
+    registerIpcHandlers();
+    createWindow();
+    initAutoUpdater(() => BrowserWindow.getAllWindows());
+
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});
+
+app.on("before-quit", () => {
+  void aiLiveManager.stopAll();
+});
+
+function getStampsFilePath(): string {
+  return path.join(app.getPath("userData"), "stamps.json");
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.on("app:renderer-ready", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return;
+    const entry = windows.get(win.id);
+    if (!entry) return;
+    entry.ready = true;
+    void flushWindowPending(entry);
+  });
+
+  ipcMain.handle("clipboard:read-text", () => clipboard.readText());
+
+  ipcMain.handle("window:open-external-url", async (_event, targetUrl: string) => {
+    if (/^https?:\/\//i.test(String(targetUrl || ""))) {
+      await shell.openExternal(targetUrl);
+    }
+  });
+
+  ipcMain.handle("window:open-new", (_event, initialFile?: OpenFileResult) => {
+    createWindow(initialFile);
+  });
+
+  ipcMain.on("window:close-current", (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close();
+  });
+
+  const supportedFilters: Electron.FileFilter[] = [
+    { name: "All Supported Documents & Photos", extensions: [...SUPPORTED_EXTENSIONS] },
+    { name: "PDF Documents", extensions: ["pdf"] },
+    { name: "Word & Text Documents", extensions: ["docx", "doc", "rtf", "txt"] },
+    {
+      name: "Photos & Scans",
+      extensions: ["heic", "heif", "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif"],
+    },
+  ];
+
+  ipcMain.handle("file:open-dialog", async (event, multi: boolean) => {
+    const parentWin = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      title: "Open Document or Photo",
+      properties: multi ? ["openFile", "multiSelections"] : ["openFile"],
+      filters: supportedFilters,
+    };
+    const res = parentWin
+      ? await dialog.showOpenDialog(parentWin, options)
+      : await dialog.showOpenDialog(options);
+    if (res.canceled || res.filePaths.length === 0) return [];
+    const results: PageSourceFileResult[] = [];
+    for (const fp of res.filePaths) {
+      const converted = await readAndConvertPath(fp, true);
+      if (converted) results.push(converted);
+    }
+    return results;
+  });
+
+  ipcMain.handle("file:open-page-source-dialog", async (event, multi: boolean) => {
+    const parentWin = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      title: "Select PDF, Word Doc, or Photo",
+      properties: multi ? ["openFile", "multiSelections"] : ["openFile"],
+      filters: supportedFilters,
+    };
+    const res = parentWin
+      ? await dialog.showOpenDialog(parentWin, options)
+      : await dialog.showOpenDialog(options);
+    if (res.canceled || res.filePaths.length === 0) return [];
+    const results: PageSourceFileResult[] = [];
+    for (const fp of res.filePaths) {
+      const converted = await readAndConvertPath(fp, false);
+      if (converted) results.push(converted);
+    }
+    return results;
+  });
+
+  ipcMain.handle(
+    "file:convert-bytes",
+    async (_event, payload: { name: string; bytes: Uint8Array }) => {
+      try {
+        const file = await convertFileToSource({
+          name: payload.name,
+          bytes: payload.bytes,
+        });
+        return { ok: true, file };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle("file:read-path", async (_event, filePath: string): Promise<PageSourceFileResult | null> => {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    return await readAndConvertPath(filePath);
+  });
+
+  ipcMain.handle(
+    "file:save",
+    async (
+      event,
+      payload: { filePath: string | null; bytes: Uint8Array; suggestedName?: string }
+    ) => {
+      try {
+        let targetPath = payload.filePath;
+        if (!targetPath) {
+          const parentWin = BrowserWindow.fromWebContents(event.sender);
+          const options: Electron.SaveDialogOptions = {
+            title: "Save PDF",
+            defaultPath: payload.suggestedName || "document.pdf",
+            filters: [{ name: "PDF Documents", extensions: ["pdf"] }],
+          };
+          const dlg = parentWin
+            ? await dialog.showSaveDialog(parentWin, options)
+            : await dialog.showSaveDialog(options);
+          if (dlg.canceled || !dlg.filePath) return { ok: false, canceled: true };
+          targetPath = dlg.filePath;
+        }
+        fs.writeFileSync(targetPath, Buffer.from(payload.bytes));
+        recordRecentFile(targetPath, path.basename(targetPath));
+        return { ok: true, path: targetPath, name: path.basename(targetPath) };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    "file:save-as",
+    async (event, payload: { bytes: Uint8Array; suggestedName?: string }) => {
+      try {
+        const parentWin = BrowserWindow.fromWebContents(event.sender);
+        const options: Electron.SaveDialogOptions = {
+          title: "Save PDF As",
+          defaultPath: payload.suggestedName || "document.pdf",
+          filters: [{ name: "PDF Documents", extensions: ["pdf"] }],
+        };
+        const dlg = parentWin
+          ? await dialog.showSaveDialog(parentWin, options)
+          : await dialog.showSaveDialog(options);
+        if (dlg.canceled || !dlg.filePath) return { ok: false, canceled: true };
+        fs.writeFileSync(dlg.filePath, Buffer.from(payload.bytes));
+        recordRecentFile(dlg.filePath, path.basename(dlg.filePath));
+        return { ok: true, path: dlg.filePath, name: path.basename(dlg.filePath) };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    "file:save-multiple",
+    async (event, files: Array<{ name: string; bytes: Uint8Array }>) => {
+      try {
+        const parentWin = BrowserWindow.fromWebContents(event.sender);
+        const options: Electron.OpenDialogOptions = {
+          title: "Choose Output Folder for Split PDFs",
+          properties: ["openDirectory", "createDirectory"],
+        };
+        const dlg = parentWin
+          ? await dialog.showOpenDialog(parentWin, options)
+          : await dialog.showOpenDialog(options);
+        if (dlg.canceled || dlg.filePaths.length === 0) {
+          return { ok: false, canceled: true };
+        }
+        const folder = dlg.filePaths[0];
+        let count = 0;
+        for (const item of files) {
+          const safeName = path.basename(item.name).replace(/[/\\?%*:|"<>]/g, "-");
+          fs.writeFileSync(path.join(folder, safeName), Buffer.from(item.bytes));
+          count += 1;
+        }
+        shell.openPath(folder);
+        return { ok: true, folderPath: folder, count };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    "file:email-pdf",
+    async (_event, payload: { filename: string; bytes: Uint8Array }) => {
+      const stem = path.basename(payload.filename || "document.pdf").replace(/\.pdf$/i, "");
+      return createOutlookDraft({
+        to: [],
+        subject: stem,
+        body: "",
+        filename: payload.filename,
+        bytes: payload.bytes,
+        target: "auto",
+      });
+    }
+  );
+
+  ipcMain.handle("stamps:load", async (): Promise<SavedStamp[]> => {
+    try {
+      const fp = getStampsFilePath();
+      if (!fs.existsSync(fp)) return [];
+      return JSON.parse(fs.readFileSync(fp, "utf8")) as SavedStamp[];
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle("stamps:save", async (_event, stamps: SavedStamp[]): Promise<boolean> => {
+    try {
+      const fp = getStampsFilePath();
+      fs.mkdirSync(path.dirname(fp), { recursive: true });
+      fs.writeFileSync(fp, JSON.stringify(stamps, null, 2), "utf8");
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  // Recent files IPC handlers
+  ipcMain.handle("recents:list", async () => loadRecentFiles());
+
+  ipcMain.handle(
+    "recents:add",
+    async (_event, payload: { filePath: string; name?: string }) =>
+      recordRecentFile(payload.filePath || "", payload.name)
+  );
+
+  ipcMain.handle("recents:open", async (_event, filePath: string) => {
+    if (!filePath || !fs.existsSync(filePath)) {
+      removeMissingRecentFile(filePath || "");
+      return {
+        ok: false,
+        missing: true,
+        error: `Could not find "${path.basename(filePath || "file")}" — it may have been moved or deleted.`,
+      };
+    }
+    const file = await readAndConvertPath(filePath, true);
+    if (!file) {
+      return {
+        ok: false,
+        error: `Could not open "${path.basename(filePath)}".`,
+      };
+    }
+    return { ok: true, file };
+  });
+
+  ipcMain.handle("recents:clear", async () => {
+    clearRecentFiles();
+    return true;
+  });
+
+  // Gmail & Google Drive IPC handlers
+  ipcMain.handle("gmail:get-status", async () => getGmailStatus());
+  ipcMain.handle(
+    "gmail:sign-in",
+    async (_event, overrides?: { clientId?: string; clientSecret?: string }) =>
+      signInWithGoogle(overrides)
+  );
+  ipcMain.handle("gmail:sign-out", async () => {
+    clearGmailTokens();
+    return getGmailStatus();
+  });
+  ipcMain.handle("gmail:search-attachments", async (_event, query: string) =>
+    searchGmailAttachments(query || "")
+  );
+  ipcMain.handle(
+    "gmail:download-attachment",
+    async (_event, args: { messageId: string; attachmentId: string; filename: string }) =>
+      downloadGmailAttachment(args.messageId, args.attachmentId, args.filename)
+  );
+  ipcMain.handle("gmail:search-drive", async (_event, query: string) =>
+    searchGoogleDriveFiles(query || "")
+  );
+  ipcMain.handle(
+    "gmail:download-drive",
+    async (_event, args: { fileId: string; filename: string; isGoogleDoc?: boolean }) =>
+      downloadGoogleDriveFile(args.fileId, args.filename, Boolean(args.isGoogleDoc))
+  );
+  ipcMain.handle("gmail:create-draft", async (_event, payload: OutlookDraftPayload) =>
+    createGmailDraft(payload)
+  );
+
+  // Broker Cloud Sync, Deal Folders, Disclosures & E-Sign IPC handlers
+  ipcMain.handle("cloud:get-status", async () => {
+    const st = getStoredCloudStatus();
+    const pub = await fetchCloudPublicConfig(st.cloudUrl);
+    return {
+      ...st,
+      googleClientId: pub.googleClientId,
+      brokerageName: pub.brokerageName || st.brokerageName,
+    };
+  });
+  ipcMain.handle("cloud:set-url", async (_event, cloudUrl: string) => {
+    saveCloudUrl(cloudUrl);
+    return getStoredCloudStatus();
+  });
+  ipcMain.handle(
+    "cloud:sign-in-passcode",
+    async (_event, payload: { email: string; passcode: string; cloudUrl?: string }) =>
+      signInCloudWithPasscode(payload)
+  );
+  ipcMain.handle("cloud:sign-out", async () => {
+    clearStoredCloudSession();
+    return getStoredCloudStatus();
+  });
+  ipcMain.handle("cloud:list-folders", async () => listDealFolders());
+  ipcMain.handle("cloud:save-folder", async (_event, folder: Partial<BrokerDealFolder>) =>
+    saveDealFolder(folder)
+  );
+  ipcMain.handle("cloud:delete-folder", async (_event, id: string) => deleteDealFolder(id));
+  ipcMain.handle("cloud:list-templates", async () => listDisclosureTemplates());
+  ipcMain.handle(
+    "cloud:upload-template",
+    async (_event, payload: { name: string; category: string; filename: string; bytes: Uint8Array }) =>
+      uploadDisclosureTemplate(payload)
+  );
+  ipcMain.handle(
+    "cloud:download-template",
+    async (_event, args: { id: string; filename: string }) =>
+      downloadDisclosureTemplate(args.id, args.filename)
+  );
+  ipcMain.handle("cloud:delete-template", async (_event, id: string) => deleteDisclosureTemplate(id));
+  ipcMain.handle("cloud:list-docs", async () => listSyncedDocs());
+  ipcMain.handle(
+    "cloud:push-doc",
+    async (
+      _event,
+      payload: {
+        id?: string | null;
+        name: string;
+        folderName?: string | null;
+        expectedRevision?: number | null;
+        bytes: Uint8Array;
+        forESign?: boolean;
+      }
+    ) => pushSyncedDoc(payload)
+  );
+  ipcMain.handle("cloud:pull-doc", async (_event, args: { id: string; filename: string }) =>
+    pullSyncedDoc(args.id, args.filename)
+  );
+  ipcMain.handle("cloud:delete-doc", async (_event, id: string) => deleteSyncedDoc(id));
+  ipcMain.handle(
+    "cloud:create-collab-link",
+    async (_event, payload: { name: string; folderName?: string | null; note?: string; bytes: Uint8Array }) =>
+      createCollabLink(payload)
+  );
+  ipcMain.handle(
+    "cloud:open-esign-studio",
+    async (_event, payload: { name: string; folderName?: string | null; bytes: Uint8Array }) =>
+      openInESignStudio(payload)
+  );
+  ipcMain.handle("cloud:list-esign-envelopes", async () => listESignEnvelopes());
+  ipcMain.handle(
+    "cloud:download-esign-pdf",
+    async (_event, args: { id: string; filename: string }) =>
+      downloadESignPdf(args.id, args.filename)
+  );
+  ipcMain.handle("cloud:void-esign-envelope", async (_event, id: string) => voidESignEnvelope(id));
+  ipcMain.handle("cloud:get-profile", async () => getCloudProfile());
+  ipcMain.handle(
+    "cloud:save-profile",
+    async (
+      _event,
+      payload: {
+        snippets?: Array<{ id: string; label: string; text: string; category?: string }>;
+        brokerageName?: string;
+      }
+    ) => saveCloudProfile(payload)
+  );
+
+  // Auto-updater IPC handlers
+  ipcMain.handle("updater:get-status", async () => getUpdateStatus());
+  ipcMain.handle("updater:check", async (_event, manual = true) => checkForUpdates(Boolean(manual)));
+  ipcMain.handle("updater:download", async () => downloadUpdate());
+  ipcMain.handle("updater:install", async () => installUpdate());
+  ipcMain.handle("updater:open-releases", async () => openReleasesPage());
+
+  // Smart AI IPC handlers
+  ipcMain.handle("ai:get-status", async () => getAiStatus());
+
+  ipcMain.handle(
+    "ai:save-settings",
+    async (_event, payload: { apiKey?: string; settings: AiSettings }) => {
+      if (typeof payload.apiKey === "string" && payload.apiKey.trim()) {
+        const keyRes = saveStoredGeminiApiKey(payload.apiKey);
+        if (!keyRes.ok) {
+          return { ok: false, error: keyRes.error || "Could not save API key." };
+        }
+      }
+      saveAiSettings(payload.settings);
+      return { ok: true, status: getAiStatus() };
+    }
+  );
+
+  ipcMain.handle("ai:clear-api-key", async () => {
+    clearStoredGeminiApiKey();
+    await aiLiveManager.stopAll();
+    return { ok: true, status: getAiStatus() };
+  });
+
+  ipcMain.handle("ai:pick-search-folder", async (event) => {
+    const parentWin = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      title: "Approve Local Folder for Read-Only AI Search",
+      properties: ["openDirectory"],
+    };
+    const dlg = parentWin
+      ? await dialog.showOpenDialog(parentWin, options)
+      : await dialog.showOpenDialog(options);
+    if (dlg.canceled || dlg.filePaths.length === 0) return null;
+    return dlg.filePaths[0];
+  });
+
+  ipcMain.handle("ai:test-connection", async (_event, candidateApiKey?: string) =>
+    testGeminiConnection(candidateApiKey)
+  );
+
+  ipcMain.handle(
+    "ai:run-signature-audit",
+    async (
+      _event,
+      payload: {
+        bytes: Uint8Array;
+        documentName: string;
+        totalPages: number;
+        thorough?: boolean;
+      }
+    ) => runSignatureAudit(payload)
+  );
+
+  ipcMain.handle(
+    "ai:run-command",
+    async (
+      _event,
+      payload: {
+        prompt: string;
+        history: AiCommandMessage[];
+        docContext: AiDocumentContext;
+        pdfBytes?: Uint8Array;
+      }
+    ) => runAiCommand(payload)
+  );
+
+  ipcMain.handle("ai:search-local-files", async (_event, query: string) =>
+    searchLocalFilesWithAi(query)
+  );
+
+  ipcMain.handle("ai:live-start", async (event, docContext: AiDocumentContext) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return { ok: false, error: "Window not found." };
+    return aiLiveManager.start(win, docContext);
+  });
+
+  ipcMain.on("ai:live-audio", (event, base64Pcm16k: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win) aiLiveManager.sendAudio(win.id, base64Pcm16k);
+  });
+
+  ipcMain.on("ai:live-text", (event, text: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win) aiLiveManager.sendText(win.id, text);
+  });
+
+  ipcMain.on(
+    "ai:live-tool-results",
+    (
+      event,
+      results: Array<{ id: string; name: string; response: Record<string, unknown> }>
+    ) => {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (win) aiLiveManager.sendToolResults(win.id, results);
+    }
+  );
+
+  ipcMain.handle("ai:live-stop", async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win) await aiLiveManager.stop(win.id);
+  });
+
+  // Microsoft 365 Outlook IPC handlers
+  ipcMain.handle("outlook:get-status", async () => getOutlookStatus());
+
+  ipcMain.handle(
+    "outlook:sign-in",
+    async (_event, overrides?: { tenantId?: string; clientId?: string }) =>
+      signInWithMicrosoft(overrides)
+  );
+
+  ipcMain.handle("outlook:sign-out", async () => {
+    clearOutlookTokens();
+    return getOutlookStatus();
+  });
+
+  ipcMain.handle("outlook:search-attachments", async (_event, query: string) =>
+    searchOutlookAttachments(query || "")
+  );
+
+  ipcMain.handle(
+    "outlook:download-attachment",
+    async (_event, args: { messageId: string; attachmentId: string; filename: string }) =>
+      downloadOutlookAttachment(args.messageId, args.attachmentId, args.filename)
+  );
+
+  ipcMain.handle("outlook:search-onedrive", async (_event, query: string) =>
+    searchOneDriveFiles(query || "")
+  );
+
+  ipcMain.handle(
+    "outlook:download-onedrive",
+    async (_event, args: { fileId: string; filename: string }) =>
+      downloadOneDriveFile(args.fileId, args.filename)
+  );
+
+  ipcMain.handle("outlook:create-draft", async (_event, payload: OutlookDraftPayload) =>
+    createOutlookDraft(payload)
+  );
+
+  ipcMain.handle(
+    "outlook:draft-with-ai",
+    async (
+      _event,
+      payload: { instructions: string; documentName?: string; currentSummary?: string }
+    ) => draftEmailWithAi(payload)
+  );
+}
