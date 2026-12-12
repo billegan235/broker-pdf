@@ -7,8 +7,7 @@ import {
 } from "./aiTools";
 import { formatGeminiError, loadGenAiModule } from "./genAiLoader";
 import { searchGmailAttachments } from "./gmailClient";
-import { searchLocalFilesWithAi } from "./localFileFinder";
-import { isPathWithinApprovedFolders } from "./localFileFinderLogic";
+import { isRealPathWithinApprovedFolders, searchLocalFilesWithAi } from "./localFileFinder";
 import { searchOutlookAttachments } from "./outlookClient";
 import type { AiActionCall, AiDocumentContext, AiLiveEvent } from "./types";
 
@@ -250,7 +249,7 @@ export class AiLiveSessionManager {
           });
         } else if (name === "open_local_file") {
           const filePath = String(args.filePath ?? "");
-          if (isPathWithinApprovedFolders(filePath, settings.searchFolders)) {
+          if (isRealPathWithinApprovedFolders(filePath, settings.searchFolders)) {
             rendererCalls.push({ id, name, args });
           } else {
             mainHandledResponses.push({

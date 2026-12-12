@@ -575,7 +575,9 @@ function createWindow(initialFile?: OpenFileResult): BrowserWindow {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
 
@@ -613,12 +615,20 @@ function createWindow(initialFile?: OpenFileResult): BrowserWindow {
     }
   });
 
-  // Open external links (such as Google AI Studio) in the system browser
+  // Open external links (such as Google AI Studio) only over HTTPS
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (/^https:\/\//i.test(url)) {
       void shell.openExternal(url);
     }
     return { action: "deny" };
+  });
+
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    const allowedDev = isDev && targetUrl.startsWith(DEV_URL);
+    const allowedProd = !isDev && targetUrl.startsWith("file://");
+    if (!allowedDev && !allowedProd) {
+      event.preventDefault();
+    }
   });
 
   win.on("focus", () => {
@@ -706,8 +716,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle("clipboard:read-text", () => clipboard.readText());
 
   ipcMain.handle("window:open-external-url", async (_event, targetUrl: string) => {
-    if (/^https?:\/\//i.test(String(targetUrl || ""))) {
-      await shell.openExternal(targetUrl);
+    const clean = String(targetUrl || "").trim();
+    if (/^https:\/\//i.test(clean) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(clean)) {
+      await shell.openExternal(clean);
     }
   });
 
@@ -783,7 +794,10 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle("file:read-path", async (_event, filePath: string): Promise<PageSourceFileResult | null> => {
-    if (!filePath || !fs.existsSync(filePath)) return null;
+    if (!filePath || typeof filePath !== "string" || classifyFileExtension(filePath) === "unsupported") {
+      return null;
+    }
+    if (!fs.existsSync(filePath)) return null;
     return await readAndConvertPath(filePath);
   });
 

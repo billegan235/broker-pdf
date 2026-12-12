@@ -14,9 +14,10 @@ import {
 } from "./aiTools";
 import { formatGeminiError, loadGenAiModule } from "./genAiLoader";
 import { searchGmailAttachments } from "./gmailClient";
-import { searchLocalFilesWithAi } from "./localFileFinder";
-import { isPathWithinApprovedFolders } from "./localFileFinderLogic";
-import { searchOutlookAttachments } from "./outlookClient";
+import { isRealPathWithinApprovedFolders, searchLocalFilesWithAi } from "./localFileFinder";
+import {
+  searchOutlookAttachments,
+} from "./outlookClient";
 import type {
   AiActionCall,
   AiAuditResult,
@@ -284,7 +285,7 @@ export async function runAiCommand(payload: {
         }
       } else if (action.name === "open_local_file") {
         const filePath = String(action.args.filePath ?? "");
-        if (isPathWithinApprovedFolders(filePath, settings.searchFolders)) {
+        if (isRealPathWithinApprovedFolders(filePath, settings.searchFolders)) {
           filteredActions.push(action);
         }
       } else {

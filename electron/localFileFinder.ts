@@ -50,6 +50,8 @@ function runMdfind(folder: string, query: string): Promise<string[]> {
 
 function statCandidate(filePath: string): LocalCandidateFile | null {
   try {
+    const lstat = fs.lstatSync(filePath);
+    if (lstat.isSymbolicLink()) return null;
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return null;
     if (!isIndexableCandidateFile(filePath)) return null;
@@ -62,6 +64,28 @@ function statCandidate(filePath: string): LocalCandidateFile | null {
     };
   } catch {
     return null;
+  }
+}
+
+export function isRealPathWithinApprovedFolders(
+  targetPath: string,
+  approvedFolders: string[]
+): boolean {
+  try {
+    const lstat = fs.lstatSync(targetPath);
+    if (lstat.isSymbolicLink()) return false;
+    const realTarget = fs.realpathSync(targetPath);
+    const realApproved: string[] = [];
+    for (const f of approvedFolders) {
+      try {
+        if (f && fs.existsSync(f)) realApproved.push(fs.realpathSync(f));
+      } catch {
+        // Skip unresolvable folder
+      }
+    }
+    return isPathWithinApprovedFolders(realTarget, realApproved);
+  } catch {
+    return false;
   }
 }
 
@@ -109,7 +133,7 @@ export async function scanApprovedFolders(
     for (const batch of mdfindBatches) {
       for (const hitPath of batch) {
         if (byPath.has(hitPath)) continue;
-        if (!isPathWithinApprovedFolders(hitPath, approvedFolders)) continue;
+        if (!isRealPathWithinApprovedFolders(hitPath, approvedFolders)) continue;
         const candidate = statCandidate(hitPath);
         if (candidate) byPath.set(hitPath, candidate);
       }
@@ -268,7 +292,7 @@ export async function searchLocalFilesWithAi(
       }
       used.add(idx);
       const item = topCandidates[idx];
-      if (!isPathWithinApprovedFolders(item.path, approvedFolders)) continue;
+      if (!isRealPathWithinApprovedFolders(item.path, approvedFolders)) continue;
       picked.push({
         path: item.path,
         name: item.name,
