@@ -71,7 +71,7 @@ export const CloudSyncDrawer: React.FC<CloudSyncDrawerProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<CloudDrawerTab>(initialTab);
-  const [emailInput, setEmailInput] = useState(status.email || "agent@billegan.com");
+  const [emailInput, setEmailInput] = useState(status.email || "");
   const [passcodeInput, setPasscodeInput] = useState("");
   const [cloudUrlInput, setCloudUrlInput] = useState(status.cloudUrl || "https://broker-pdf.netlify.app");
   const [signingIn, setSigningIn] = useState(false);
@@ -382,7 +382,7 @@ export const CloudSyncDrawer: React.FC<CloudSyncDrawerProps> = ({
                 required
                 value={emailInput}
                 onChange={(e) => setEmailInput(e.target.value)}
-                placeholder="agent@billegan.com"
+                placeholder="you@yourbrokerage.com"
                 className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
               />
             </div>

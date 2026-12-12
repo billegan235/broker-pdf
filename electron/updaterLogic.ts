@@ -65,7 +65,7 @@ export async function checkGithubLatestRelease(
   const res = await fetchFn(url, {
     headers: {
       Accept: "application/vnd.github+json",
-      "User-Agent": "EganPDF-Updater",
+      "User-Agent": "BrokerPDF-Updater",
     },
   });
 
