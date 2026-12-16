@@ -8,6 +8,8 @@ import type {
   BrokerPdfBridge,
   OpenFileResult,
   OutlookDraftPayload,
+  PrintPdfDirectPayload,
+  PrintWindowOptions,
   RecentFileEntry,
   SavedStamp,
   UpdateStatus,
@@ -19,6 +21,12 @@ const bridge: BrokerPdfBridge = {
   },
 
   readClipboardText: () => ipcRenderer.invoke("clipboard:read-text"),
+
+  readClipboardPayload: () => ipcRenderer.invoke("clipboard:read-payload"),
+
+  writeClipboardText: (text: string) => ipcRenderer.invoke("clipboard:write-text", text),
+
+  pasteNative: () => ipcRenderer.invoke("clipboard:paste-native"),
 
   openNewWindow: (initialFile?: OpenFileResult) => ipcRenderer.invoke("window:open-new", initialFile),
 
@@ -68,6 +76,12 @@ const bridge: BrokerPdfBridge = {
 
   emailPdf: (filename: string, bytes: Uint8Array) =>
     ipcRenderer.invoke("file:email-pdf", { filename, bytes }),
+
+  getPrinters: () => ipcRenderer.invoke("print:get-printers"),
+
+  printPdfDirect: (payload: PrintPdfDirectPayload) => ipcRenderer.invoke("print:pdf-direct", payload),
+
+  printWindow: (options?: PrintWindowOptions) => ipcRenderer.invoke("window:print", options),
 
   loadStamps: () => ipcRenderer.invoke("stamps:load"),
 
@@ -120,7 +134,22 @@ const bridge: BrokerPdfBridge = {
       docContext: AiDocumentContext;
       pdfBytes?: Uint8Array;
     }) => ipcRenderer.invoke("ai:run-command", payload),
+    analyzeDocument: (payload: {
+      bytes: Uint8Array;
+      documentName: string;
+      totalPages: number;
+      currentPage: number;
+      question: string;
+      pageNumbers?: number[];
+    }) => ipcRenderer.invoke("ai:analyze-document", payload),
+    classifyDealFolder: (payload: {
+      documentName: string;
+      textPreview?: string;
+      pdfBytes?: Uint8Array;
+      folders: BrokerDealFolder[];
+    }) => ipcRenderer.invoke("ai:classify-deal-folder", payload),
     searchLocalFiles: (query: string) => ipcRenderer.invoke("ai:search-local-files", query),
+    checkMicPermission: () => ipcRenderer.invoke("ai:check-mic-permission"),
     liveStart: (docContext: AiDocumentContext) => ipcRenderer.invoke("ai:live-start", docContext),
     liveSendAudio: (base64Pcm16k: string) => ipcRenderer.send("ai:live-audio", base64Pcm16k),
     liveSendText: (text: string) => ipcRenderer.send("ai:live-text", text),

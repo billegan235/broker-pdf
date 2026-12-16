@@ -17,13 +17,20 @@ fileAssociations:
     description: Portable Document Format
     role: Editor
     mimeType: application/pdf
+protocols:
+  - name: Broker PDF
+    schemes:
+      - brokerpdf
 mac:
+  icon: build/icon.png
   target:
     - dmg
     - zip
   category: public.app-category.productivity
   identity: "-"
   hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
   extendInfo:
     NSMicrophoneUsageDescription: Broker PDF uses your microphone only when you click the Mic button to talk to Smart AI Mode.
     CFBundleDocumentTypes:
@@ -34,7 +41,11 @@ mac:
           - com.adobe.pdf
         CFBundleTypeExtensions:
           - pdf
+dmg:
+  sign: false
+  format: UDZO
 win:
+  icon: build/icon.png
   target:
     - nsis
 nsis:

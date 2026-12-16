@@ -18,12 +18,58 @@ export interface StoredOutlookAppConfig {
   clientId?: string;
 }
 
+let cachedOutlookTokens: StoredOutlookTokens | null = null;
+
 function getTokensFilePath(): string {
   return path.join(app.getPath("userData"), "outlook-tokens.bin");
 }
 
 function getConfigFilePath(): string {
   return path.join(app.getPath("userData"), "outlook-config.json");
+}
+
+function getMetaFilePath(): string {
+  return path.join(app.getPath("userData"), "outlook-meta.json");
+}
+
+export function hasStoredOutlookTokens(): boolean {
+  try {
+    const fp = getTokensFilePath();
+    return fs.existsSync(fp) && fs.statSync(fp).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function writeOutlookMeta(meta: { email?: string; displayName?: string }): void {
+  try {
+    const clean = {
+      ...(meta.email ? { email: meta.email } : {}),
+      ...(meta.displayName ? { displayName: meta.displayName } : {}),
+    };
+    const fp = getMetaFilePath();
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(fp, JSON.stringify(clean, null, 2), "utf8");
+  } catch {
+    // Ignore metadata write failure
+  }
+}
+
+function readOutlookMeta(): { email?: string; displayName?: string } | null {
+  try {
+    const fp = getMetaFilePath();
+    if (!fs.existsSync(fp)) return null;
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8")) as {
+      email?: unknown;
+      displayName?: unknown;
+    };
+    return {
+      email: typeof parsed.email === "string" ? parsed.email : undefined,
+      displayName: typeof parsed.displayName === "string" ? parsed.displayName : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function loadOutlookAppConfig(): {
@@ -70,6 +116,7 @@ export function saveOutlookAppConfig(config: StoredOutlookAppConfig): void {
 }
 
 export function loadOutlookTokens(): StoredOutlookTokens | null {
+  if (cachedOutlookTokens) return cachedOutlookTokens;
   try {
     const fp = getTokensFilePath();
     if (!fs.existsSync(fp)) return null;
@@ -77,7 +124,7 @@ export function loadOutlookTokens(): StoredOutlookTokens | null {
     const raw = fs.readFileSync(fp);
     const parsed = JSON.parse(safeStorage.decryptString(raw)) as Partial<StoredOutlookTokens>;
     if (!parsed.accessToken || !parsed.refreshToken) return null;
-    return {
+    const result: StoredOutlookTokens = {
       accessToken: parsed.accessToken,
       refreshToken: parsed.refreshToken,
       expiresAt: Number(parsed.expiresAt || 0),
@@ -85,6 +132,11 @@ export function loadOutlookTokens(): StoredOutlookTokens | null {
       displayName: String(parsed.displayName || ""),
       scope: String(parsed.scope || ""),
     };
+    if (!fs.existsSync(getMetaFilePath())) {
+      writeOutlookMeta({ email: result.email, displayName: result.displayName });
+    }
+    cachedOutlookTokens = result;
+    return result;
   } catch {
     return null;
   }
@@ -99,6 +151,8 @@ export function saveOutlookTokens(tokens: StoredOutlookTokens): { ok: boolean; e
     const fp = getTokensFilePath();
     fs.mkdirSync(path.dirname(fp), { recursive: true });
     fs.writeFileSync(fp, encrypted);
+    writeOutlookMeta({ email: tokens.email, displayName: tokens.displayName });
+    cachedOutlookTokens = tokens;
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -106,10 +160,15 @@ export function saveOutlookTokens(tokens: StoredOutlookTokens): { ok: boolean; e
 }
 
 export function clearOutlookTokens(): boolean {
+  cachedOutlookTokens = null;
   try {
     const fp = getTokensFilePath();
     if (fs.existsSync(fp)) {
       fs.unlinkSync(fp);
+    }
+    const metaPath = getMetaFilePath();
+    if (fs.existsSync(metaPath)) {
+      fs.unlinkSync(metaPath);
     }
     return true;
   } catch {
@@ -119,11 +178,12 @@ export function clearOutlookTokens(): boolean {
 
 export function getOutlookStatus(): OutlookStatus {
   const cfg = loadOutlookAppConfig();
-  const tokens = loadOutlookTokens();
+  const connected = hasStoredOutlookTokens();
+  const meta = connected ? readOutlookMeta() : null;
   return {
-    connected: Boolean(tokens?.refreshToken),
-    email: tokens?.email || undefined,
-    displayName: tokens?.displayName || undefined,
+    connected,
+    email: cachedOutlookTokens?.email || meta?.email || undefined,
+    displayName: cachedOutlookTokens?.displayName || meta?.displayName || undefined,
     tenantId: cfg.tenantId,
     clientId: cfg.clientId,
     usingCustomApp: cfg.usingCustomApp,

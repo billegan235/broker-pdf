@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import type { PageAnnotation, PageRef, SourceAsset } from "../types/pdf";
 import { enhanceScanImageData, isBlankImageData, type ScanEnhanceOptions } from "./imageOps";
 import { buildPdfBytes, getEffectivePageSize, nextId, normalizeRotation } from "./pdfEngine";
+import { getPrintDpiScale, getPrintImageFormat, isLandscapePage } from "./printHelper";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -196,6 +197,60 @@ export async function renderBasePageToCanvas(
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.drawImage(scratch, 0, 0);
+  }
+}
+
+/**
+ * Renders the selectable PDF text layer into an empty container matching
+ * the pixel dimensions of the rendered page canvas.
+ */
+export async function renderTextLayerToDiv(
+  source: SourceAsset | undefined,
+  pageRef: PageRef,
+  container: HTMLElement,
+  pxW: number,
+  pxH: number,
+  options?: { isCancelled?: () => boolean }
+): Promise<void> {
+  if (!source || source.kind !== "pdf" || pageRef.enhancedImageBytes) {
+    container.replaceChildren();
+    return;
+  }
+
+  const proxy = await getPdfProxy(source);
+  if (options?.isCancelled?.()) return;
+
+  const pdfPage = await proxy.getPage(pageRef.sourcePageIndex + 1);
+  if (options?.isCancelled?.()) return;
+
+  const totalRot = normalizeRotation(pageRef.baseRotation + pageRef.rotationDelta);
+  const baseViewport = pdfPage.getViewport({ scale: 1, rotation: totalRot });
+  const renderScale = baseViewport.width > 0 ? pxW / baseViewport.width : 1;
+  const viewport = pdfPage.getViewport({ scale: renderScale, rotation: totalRot });
+
+  const textContent = await pdfPage.getTextContent();
+  if (options?.isCancelled?.()) return;
+
+  container.replaceChildren();
+  container.style.width = `${Math.max(1, Math.round(pxW))}px`;
+  container.style.height = `${Math.max(1, Math.round(pxH))}px`;
+  container.style.setProperty("--scale-factor", String(viewport.scale));
+
+  const textLayer = new pdfjsLib.TextLayer({
+    textContentSource: textContent,
+    container,
+    viewport,
+  });
+
+  if (options?.isCancelled?.()) {
+    textLayer.cancel();
+    return;
+  }
+
+  await textLayer.render();
+  if (options?.isCancelled?.()) {
+    textLayer.cancel();
+    container.replaceChildren();
   }
 }
 
@@ -521,4 +576,105 @@ export async function compressPdfToTargetMb(
     hitTarget: bestBytes.byteLength <= targetBytes,
     presetLabel: bestLabel,
   };
+}
+
+export interface RenderedPrintPage {
+  id: string;
+  url: string;
+  isLandscape: boolean;
+}
+
+/** Rasterizes all pages with annotations, redactions, and rotations into object URLs for native print. */
+export async function renderPagesForPrint(
+  sources: Map<string, SourceAsset>,
+  pages: PageRef[]
+): Promise<RenderedPrintPage[]> {
+  const dpiScale = getPrintDpiScale(pages.length);
+  const { mime, quality } = getPrintImageFormat(pages.length);
+  const rendered: RenderedPrintPage[] = [];
+  const canvas = document.createElement("canvas");
+
+  try {
+    for (const page of pages) {
+      const effective = getEffectivePageSize(page);
+      const targetW = Math.max(1, Math.round(effective.widthPt * dpiScale));
+      await renderBasePageToCanvas(sources, page, canvas, targetW);
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        await paintAnnotationsOnCanvas(ctx, page.annotations, canvas.width, canvas.height);
+      }
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error("Could not render print page image."))),
+          mime,
+          quality
+        );
+      });
+      rendered.push({
+        id: page.id,
+        url: URL.createObjectURL(blob),
+        isLandscape: isLandscapePage(effective.widthPt, effective.heightPt),
+      });
+      // Yield between pages so Chromium compositing stays responsive
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+    return rendered;
+  } catch (err) {
+    for (const item of rendered) {
+      URL.revokeObjectURL(item.url);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Extracts readable text from the active document (prioritizing the current
+ * page first) up to maxChars so Live Voice can answer immediately on connect.
+ */
+export async function extractDocumentTextForAi(
+  sources: Map<string, SourceAsset>,
+  pages: PageRef[],
+  currentPageNumber = 1,
+  maxChars = 12_000
+): Promise<string> {
+  if (pages.length === 0 || maxChars <= 0) return "";
+  const clampedCurrent = Math.max(1, Math.min(pages.length, Math.round(currentPageNumber || 1)));
+  const orderedIndices: number[] = [clampedCurrent - 1];
+  for (let i = 0; i < pages.length; i += 1) {
+    if (i !== clampedCurrent - 1) orderedIndices.push(i);
+  }
+
+  const blocks: string[] = [];
+  let totalLen = 0;
+
+  for (const idx of orderedIndices) {
+    if (totalLen >= maxChars) break;
+    const pageRef = pages[idx];
+    const source = sources.get(pageRef.sourceId);
+    if (!source || source.kind !== "pdf" || pageRef.enhancedImageBytes) continue;
+    try {
+      const proxy = await getPdfProxy(source);
+      const pdfPage = await proxy.getPage(pageRef.sourcePageIndex + 1);
+      const content = await pdfPage.getTextContent();
+      const lineText = content.items
+        .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!lineText) continue;
+      const header = `[Page ${idx + 1}] `;
+      const remaining = maxChars - totalLen - header.length;
+      if (remaining <= 20) break;
+      const clipped = lineText.slice(0, remaining).trim();
+      if (!clipped) break;
+      const block = `${header}${clipped}`;
+      blocks.push(block);
+      totalLen += block.length + 1;
+    } catch {
+      // Skip image-only or unreadable pages gracefully
+    }
+  }
+
+  return blocks.join("\n");
 }

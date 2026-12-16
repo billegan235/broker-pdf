@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   GEMINI_LIVE_MODEL,
   GEMINI_MODEL,
+  buildInteractionsHistoryInput,
   buildInteractionsTools,
   buildLiveFunctionDeclarations,
+  buildLiveSystemInstruction,
   extractInteractionResult,
   parseSignatureAuditResponse,
   shouldAttachDocumentBytes,
@@ -20,13 +22,14 @@ const sampleCtx: AiDocumentContext = {
 };
 
 describe("aiTools", () => {
-  it("uses current Gemini 4 / 3.8 Live models and conditionally includes google_search", () => {
+  it("uses current Gemini 4 / 4 Live models, read_document, and conditionally includes google_search", () => {
     expect(GEMINI_MODEL).toBe("gemini-4-hydrogen");
-    expect(GEMINI_LIVE_MODEL).toBe("gemini-3.8-live");
+    expect(GEMINI_LIVE_MODEL).toBe("gemini-4-live");
 
     const withoutWeb = buildInteractionsTools(false);
     expect(withoutWeb.some((t) => t.type === "google_search")).toBe(false);
     expect(withoutWeb.some((t) => t.name === "move_pages")).toBe(true);
+    expect(withoutWeb.some((t) => t.name === "read_document")).toBe(true);
     expect(withoutWeb.some((t) => t.name === "search_outlook_emails")).toBe(true);
     expect(withoutWeb.some((t) => t.name === "open_outlook_attachment")).toBe(true);
     expect(withoutWeb.some((t) => t.name === "draft_email")).toBe(true);
@@ -36,9 +39,35 @@ describe("aiTools", () => {
 
     const liveDecls = buildLiveFunctionDeclarations();
     expect(liveDecls.every((d) => d.behavior === "NON_BLOCKING")).toBe(true);
+    expect(liveDecls.some((d) => d.name === "read_document")).toBe(true);
     expect(liveDecls.some((d) => d.name === "run_signature_audit")).toBe(true);
     expect(liveDecls.some((d) => d.name === "search_outlook_emails")).toBe(true);
     expect(liveDecls.some((d) => d.name === "draft_email")).toBe(true);
+  });
+
+  it("formats multi-turn history using Step[] input blocks and injects documentTextPreview", () => {
+    const steps = buildInteractionsHistoryInput(
+      [
+        { role: "user", text: "What is on page 1?" },
+        { role: "assistant", text: "Page 1 is the Purchase Contract." },
+      ],
+      [{ type: "text", text: "Now summarize page 2." }]
+    );
+    expect(steps).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "What is on page 1?" }] },
+      {
+        type: "model_output",
+        content: [{ type: "text", text: "Page 1 is the Purchase Contract." }],
+      },
+      { type: "user_input", content: [{ type: "text", text: "Now summarize page 2." }] },
+    ]);
+
+    const sys = buildLiveSystemInstruction({
+      ...sampleCtx,
+      documentTextPreview: "[Page 1] Purchase Price: $540,000",
+    });
+    expect(sys).toContain("Purchase Price: $540,000");
+    expect(sys).toContain("read_document");
   });
 
   it("extracts text and function calls from interaction.steps schema", () => {

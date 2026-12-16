@@ -249,18 +249,18 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
   }, [driveItems, pdfsOnly]);
 
   return (
-    <aside className="w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex flex-col h-full select-none">
+    <aside className="w-[410px] shrink-0 bg-[#fffaf3] border-l border-[#cfc4b3] flex flex-col h-full select-none text-[#1c1915]">
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+      <div className="px-4 py-3 border-b border-[#cfc4b3] bg-[#f6f1e8] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
-            <Inbox className="w-4 h-4 text-sky-400" />
+          <div className="w-7 h-7 bg-[#0c1f33] border border-[#c4a265] flex items-center justify-center shrink-0">
+            <Inbox className="w-4 h-4 text-[#c4a265]" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-xs font-semibold text-slate-100 truncate">
+            <h2 className="font-egan-display text-xs font-bold text-[#0c1f33] truncate">
               Gmail, Outlook &amp; Cloud Files
             </h2>
-            <p className="text-[11px] text-slate-400 truncate">
+            <p className="text-[11px] text-[#6b6459] truncate">
               {isConnected
                 ? isGoogleMode
                   ? gmailStatus.email || "Google Connected"
@@ -271,14 +271,14 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
         </div>
         <button
           onClick={onClose}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+          className="p-1.5 text-[#6b6459] hover:text-[#1c1915] hover:bg-[#ede6d9] cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Provider Switcher */}
-      <div className="p-2 border-b border-slate-800 grid grid-cols-4 gap-1 bg-slate-950/60">
+      <div className="p-2 border-b border-[#cfc4b3] grid grid-cols-4 gap-1 bg-[#ede6d9]">
         {[
           { id: "gmail", label: "Gmail", connected: gmailStatus.connected },
           { id: "gdrive", label: "G-Drive", connected: gmailStatus.connected },
@@ -296,15 +296,15 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
               setEmailItems([]);
               setDriveItems([]);
             }}
-            className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 border cursor-pointer transition ${
+            className={`py-1.5 px-1.5 text-[11px] font-medium flex items-center justify-center gap-1 border cursor-pointer transition ${
               provider === p.id
-                ? "bg-sky-600 border-sky-500 text-white"
-                : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800"
+                ? "bg-[#0c1f33] border-[#c4a265] text-[#fffaf3]"
+                : "bg-[#f6f1e8] border-[#cfc4b3] text-[#1c1915] hover:bg-[#fffaf3]"
             }`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                p.connected ? "bg-emerald-400" : "bg-slate-500"
+                p.connected ? "bg-[#2f5d50]" : "bg-[#cfc4b3]"
               }`}
             />
             <span>{p.label}</span>
@@ -316,16 +316,16 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
       {!isConnected ? (
         <div className="p-5 flex-1 overflow-y-auto flex flex-col justify-between gap-4">
           <div className="space-y-4">
-            <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="bg-[#f6f1e8] border border-[#cfc4b3] p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#0c1f33]">
+                <ShieldCheck className="w-4 h-4 text-[#2f5d50] shrink-0" />
                 <span>
                   {isGoogleMode
                     ? "Connect Gmail & Google Drive"
                     : "Connect Microsoft 365 Outlook & OneDrive"}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <p className="text-xs text-[#6b6459] leading-relaxed">
                 {isGoogleMode
                   ? "Search Gmail contract attachments, browse Google Drive PDFs/Docs, and create Gmail drafts (Draft-Only — never auto-sends)."
                   : "Search Outlook email attachments, browse OneDrive folders, and prepare Microsoft 365 email drafts cleanly."}
@@ -334,10 +334,10 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                 type="button"
                 disabled={signingIn}
                 onClick={() => void (isGoogleMode ? handleConnectGoogle() : handleConnectMicrosoft())}
-                className={`w-full h-10 rounded-lg text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer transition ${
+                className={`w-full h-10 text-xs font-semibold text-[#fffaf3] flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer transition ${
                   isGoogleMode
-                    ? "bg-rose-600 hover:bg-rose-500"
-                    : "bg-sky-600 hover:bg-sky-500"
+                    ? "bg-[#8f3d32] hover:bg-[#732f26]"
+                    : "bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265]"
                 }`}
               >
                 {signingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
@@ -352,22 +352,22 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 space-y-1.5 text-xs text-rose-200">
+              <div className="bg-[#8f3d32]/10 border border-[#8f3d32]/40 p-3 space-y-1.5 text-xs text-[#8f3d32]">
                 <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-4 h-4 text-[#8f3d32] shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
                 {setupHint && (
-                  <p className="text-[11px] text-amber-200/90 pl-6 leading-relaxed">{setupHint}</p>
+                  <p className="text-[11px] text-[#735118] pl-6 leading-relaxed">{setupHint}</p>
                 )}
               </div>
             )}
 
-            <div className="border-t border-slate-800 pt-3">
+            <div className="border-t border-[#cfc4b3] pt-3">
               <button
                 type="button"
                 onClick={() => setShowAdvanced((v) => !v)}
-                className="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                className="flex items-center gap-1.5 text-[11px] text-[#6b6459] hover:text-[#1c1915] cursor-pointer"
               >
                 {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                 <span>Advanced Custom App Credentials</span>
@@ -377,7 +377,7 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                   {isGoogleMode ? (
                     <>
                       <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
+                        <label className="block text-[11px] text-[#6b6459] mb-1">
                           Custom Google OAuth Client ID
                         </label>
                         <input
@@ -385,11 +385,11 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                           value={customGoogleId}
                           onChange={(e) => setCustomGoogleId(e.target.value)}
                           placeholder="Optional Desktop App Client ID"
-                          className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                          className="w-full h-8 px-2.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
+                        <label className="block text-[11px] text-[#6b6459] mb-1">
                           Client Secret (if required)
                         </label>
                         <input
@@ -397,28 +397,28 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                           value={customGoogleSecret}
                           onChange={(e) => setCustomGoogleSecret(e.target.value)}
                           placeholder="Optional Client Secret"
-                          className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                          className="w-full h-8 px-2.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                         />
                       </div>
                     </>
                   ) : (
                     <>
                       <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">Entra Tenant ID</label>
+                        <label className="block text-[11px] text-[#6b6459] mb-1">Entra Tenant ID</label>
                         <input
                           type="text"
                           value={customTenantId}
                           onChange={(e) => setCustomTenantId(e.target.value)}
-                          className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                          className="w-full h-8 px-2.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">Application Client ID</label>
+                        <label className="block text-[11px] text-[#6b6459] mb-1">Application Client ID</label>
                         <input
                           type="text"
                           value={customClientId}
                           onChange={(e) => setCustomClientId(e.target.value)}
-                          className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                          className="w-full h-8 px-2.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                         />
                       </div>
                     </>
@@ -430,7 +430,7 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
         </div>
       ) : (
         <>
-          <div className="p-3 border-b border-slate-800 space-y-2.5">
+          <div className="p-3 border-b border-[#cfc4b3] bg-[#f6f1e8] space-y-2.5">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -439,7 +439,7 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
               className="flex items-center gap-1.5"
             >
               <div className="relative flex-1 min-w-0">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[#6b6459] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={searchInputRef}
                   type="text"
@@ -450,13 +450,13 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                       ? "Search Drive files (e.g. Purchase Offer)"
                       : "Search attachments (e.g. Oak St, radon)…"
                   }
-                  className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                  className="w-full h-8 pl-8 pr-2.5 bg-[#fffaf3] border border-[#cfc4b3] text-xs text-[#1c1915] placeholder:text-[#6b6459] focus:outline-none focus:border-[#0c1f33]"
                 />
               </div>
               <button
                 type="submit"
                 disabled={loading}
-                className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
+                className="h-8 px-2.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] text-[#fffaf3] text-xs font-medium disabled:opacity-50 cursor-pointer"
               >
                 {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Search"}
               </button>
@@ -464,20 +464,20 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                 type="button"
                 disabled={loading}
                 onClick={() => void runSearch("", true)}
-                className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                className="h-8 px-2 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[11px] text-[#1c1915] cursor-pointer"
                 title="Show recent files"
               >
                 Recent
               </button>
             </form>
 
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <div className="flex items-center justify-between text-[11px] text-[#6b6459]">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={pdfsOnly}
                   onChange={(e) => setPdfsOnly(e.target.checked)}
-                  className="rounded border-slate-600 bg-slate-950 text-sky-500"
+                  className="border-[#cfc4b3] bg-[#fffaf3] accent-[#0c1f33]"
                 />
                 <span>PDFs only</span>
               </label>
@@ -495,7 +495,7 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                   setEmailItems([]);
                   setDriveItems([]);
                 }}
-                className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-300 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[#6b6459] hover:text-[#8f3d32] cursor-pointer"
               >
                 <LogOut className="w-3 h-3" />
                 <span>Sign Out</span>
@@ -505,25 +505,25 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
 
           <div className="flex-1 overflow-y-auto p-3 space-y-2">
             {error && (
-              <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 text-xs text-rose-200">
+              <div className="bg-[#8f3d32]/10 border border-[#8f3d32]/40 p-3 text-xs text-[#8f3d32]">
                 {error}
               </div>
             )}
 
             {!hasSearched && !loading && (
-              <div className="py-12 px-4 text-center space-y-2 text-xs text-slate-400">
+              <div className="py-12 px-4 text-center space-y-2 text-xs text-[#6b6459]">
                 {provider === "gdrive" || provider === "onedrive" ? (
-                  <HardDrive className="w-7 h-7 text-slate-600 mx-auto" />
+                  <HardDrive className="w-7 h-7 text-[#a67c3d] mx-auto" />
                 ) : (
-                  <Paperclip className="w-7 h-7 text-slate-600 mx-auto" />
+                  <Paperclip className="w-7 h-7 text-[#a67c3d] mx-auto" />
                 )}
-                <div className="text-slate-200 font-medium">Search on demand</div>
+                <div className="text-[#0c1f33] font-semibold">Search on demand</div>
                 <p>Enter a property address, client name, or click Recent to list documents.</p>
               </div>
             )}
 
             {hasSearched && !loading && filteredEmails.length === 0 && filteredDrive.length === 0 && !error && (
-              <div className="py-10 text-center text-xs text-slate-400">No matching files found.</div>
+              <div className="py-10 text-center text-xs text-[#6b6459]">No matching files found.</div>
             )}
 
             {filteredEmails.map((item) => {
@@ -532,16 +532,16 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
               return (
                 <div
                   key={`${item.messageId}-${item.attachmentId}`}
-                  className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2"
+                  className="bg-[#f6f1e8] border border-[#cfc4b3] p-3 space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-100 truncate">{item.name}</div>
-                      <div className="text-[11px] text-slate-400 truncate">
+                      <div className="text-xs font-semibold text-[#0c1f33] truncate">{item.name}</div>
+                      <div className="text-[11px] text-[#6b6459] truncate">
                         {item.fromName} · {formatMailDate(item.receivedDateTime)}
                         {item.sizeBytes > 0 ? ` · ${formatBytes(item.sizeBytes)}` : ""}
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate">{item.subject}</div>
+                      <div className="text-[11px] text-[#6b6459] truncate">{item.subject}</div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -549,9 +549,9 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                       type="button"
                       disabled={Boolean(busyKey)}
                       onClick={() => void handleDownloadEmailAtt(item, "open")}
-                      className="flex-1 h-7 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                      className="flex-1 h-7 bg-[#0c1f33] hover:bg-[#16304a] disabled:opacity-50 text-[#fffaf3] text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      {openBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderOpen className="w-3 h-3" />}
+                      {openBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderOpen className="w-3 h-3 text-[#c4a265]" />}
                       <span>Open</span>
                     </button>
                     {hasOpenDocument && (
@@ -559,9 +559,9 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                         type="button"
                         disabled={Boolean(busyKey)}
                         onClick={() => void handleDownloadEmailAtt(item, "insert")}
-                        className="h-7 px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                        className="h-7 px-2.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
                       >
-                        {insBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FilePlus2 className="w-3 h-3 text-emerald-400" />}
+                        {insBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FilePlus2 className="w-3 h-3 text-[#2f5d50]" />}
                         <span>+Insert</span>
                       </button>
                     )}
@@ -574,13 +574,13 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
               const openBusy = busyKey === `${item.fileId}:open`;
               const insBusy = busyKey === `${item.fileId}:insert`;
               return (
-                <div key={item.fileId} className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2">
+                <div key={item.fileId} className="bg-[#f6f1e8] border border-[#cfc4b3] p-3 space-y-2">
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5 truncate">
-                      <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="text-xs font-semibold text-[#0c1f33] flex items-center gap-1.5 truncate">
+                      <Cloud className="w-3.5 h-3.5 text-[#2f5d50] shrink-0" />
                       <span className="truncate">{item.name}</span>
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                    <div className="text-[11px] text-[#6b6459] truncate mt-0.5">
                       {item.isGoogleDoc ? "Google Doc (exports PDF)" : formatBytes(item.sizeBytes)}
                       {item.modifiedTime ? ` · ${formatMailDate(item.modifiedTime)}` : ""}
                     </div>
@@ -590,9 +590,9 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                       type="button"
                       disabled={Boolean(busyKey)}
                       onClick={() => void handleDownloadDriveFile(item, "open")}
-                      className="flex-1 h-7 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                      className="flex-1 h-7 bg-[#0c1f33] hover:bg-[#16304a] disabled:opacity-50 text-[#fffaf3] text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      {openBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderOpen className="w-3 h-3" />}
+                      {openBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderOpen className="w-3 h-3 text-[#c4a265]" />}
                       <span>Open</span>
                     </button>
                     {hasOpenDocument && (
@@ -600,9 +600,9 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
                         type="button"
                         disabled={Boolean(busyKey)}
                         onClick={() => void handleDownloadDriveFile(item, "insert")}
-                        className="h-7 px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                        className="h-7 px-2.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
                       >
-                        {insBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FilePlus2 className="w-3 h-3 text-emerald-400" />}
+                        {insBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FilePlus2 className="w-3 h-3 text-[#2f5d50]" />}
                         <span>+Insert</span>
                       </button>
                     )}

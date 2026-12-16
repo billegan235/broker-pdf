@@ -13,6 +13,7 @@ import {
   Minimize2,
   PanelLeft,
   PenTool,
+  Printer,
   Redo2,
   Save,
   ShieldCheck,
@@ -35,6 +36,7 @@ interface TopBarProps {
   zoomMode: "fit-width" | "custom";
   zoomPercent: number;
   canUndo: boolean;
+  undoCount?: number;
   canRedo: boolean;
   showThumbnails: boolean;
   showPageGrid: boolean;
@@ -65,6 +67,8 @@ interface TopBarProps {
   onPushCloudSync: () => void;
   onSendESign: () => void;
   onEmail: () => void;
+  onPrint: () => void;
+  isPrinting?: boolean;
   showEmailDrawer: boolean;
   emailCloudConnected: boolean;
   onToggleEmailDrawer: () => void;
@@ -87,6 +91,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   zoomMode,
   zoomPercent,
   canUndo,
+  undoCount = 0,
   canRedo,
   showThumbnails,
   showPageGrid,
@@ -117,6 +122,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onPushCloudSync,
   onSendESign,
   onEmail,
+  onPrint,
+  isPrinting = false,
   showEmailDrawer,
   emailCloudConnected,
   onToggleEmailDrawer,
@@ -179,8 +186,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
     const rect = anchorEl?.getBoundingClientRect();
     if (rect) {
-      const preferredLeft =
-        menu === "tools" ? rect.right - menuWidth : rect.left;
+      const preferredLeft = menu === "tools" ? rect.right - menuWidth : rect.left;
       const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - menuWidth - 8));
       setMenuPos({ top: rect.bottom + 6, left });
     }
@@ -198,26 +204,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   const renderAiPill = () => (
-    <div
-      className={`h-8 flex items-center rounded-md border overflow-hidden divide-x divide-sky-500/30 shrink-0 ${
-        showAiBar
-          ? "bg-sky-600/25 border-sky-500/60"
-          : "bg-sky-500/15 border-sky-500/40"
-      }`}
-    >
+    <div className="flex items-center gap-1 shrink-0">
       <button
         onClick={() => {
           setOpenMenu(null);
           onToggleAiBar();
         }}
-        title="Open Smart AI Command Bar (⌘K)"
-        className={`h-full px-2 flex items-center gap-1 text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
-          showAiBar ? "bg-sky-600 text-white" : "hover:bg-sky-500/25 text-sky-200"
+        title="Open Smart AI Text & Signature Audit Bar (⌘K — no mic needed)"
+        className={`h-8 px-2.5 flex items-center gap-1.5 border text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+          showAiBar
+            ? "bg-[#c4a265] border-[#c4a265] text-[#0c1f33]"
+            : "bg-[#c4a265]/15 hover:bg-[#c4a265]/25 border-[#c4a265]/45 text-[#f3dfb8]"
         }`}
       >
         <Wand2
           className={`w-3.5 h-3.5 shrink-0 ${
-            showAiBar ? "text-white" : aiConfigured ? "text-sky-300" : "text-amber-300"
+            showAiBar ? "text-[#0c1f33]" : aiConfigured ? "text-[#c4a265]" : "text-[#e2c792]"
           }`}
         />
         <span>AI</span>
@@ -227,12 +229,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           setOpenMenu(null);
           onToggleLiveVoice();
         }}
-        title={liveVoiceActive ? "Stop Live Gemini Voice" : "Talk with Live Gemini Voice"}
+        title={liveVoiceActive ? "Stop Live Gemini Voice" : "Talk Live with Gemini Voice (uses microphone)"}
         aria-label="Live Voice Mic"
-        className={`h-full px-2 flex items-center justify-center transition cursor-pointer ${
+        className={`h-8 px-2 flex items-center justify-center border transition cursor-pointer ${
           liveVoiceActive
-            ? "bg-rose-600 text-white animate-pulse"
-            : "hover:bg-sky-500/25 text-sky-300 hover:text-white"
+            ? "bg-[#8f3d32] border-[#c4a265] text-[#fffaf3] animate-pulse"
+            : "bg-[#16304a] hover:bg-[#1e3f60] border-[#c4a265]/40 text-[#c4a265] hover:text-[#fffaf3]"
         }`}
       >
         <Mic className="w-3.5 h-3.5 shrink-0" />
@@ -242,14 +244,22 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <>
-      <header className="h-12 shrink-0 bg-slate-900/95 border-b border-slate-800 px-2.5 flex items-center justify-between gap-1.5 select-none overflow-hidden">
-        {/* Left: AI (pinned left & slim), Open, Save, Cloud Sync, E-Sign, Deals */}
+      <header className="h-12 shrink-0 bg-[#0c1f33] border-b-2 border-[#c4a265] px-2.5 flex items-center justify-between gap-1.5 select-none overflow-hidden text-[#fffaf3]">
+        {/* Left: Brand Logo, AI, Open, Save, Cloud Sync, E-Sign, Deals */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <img
+            src="./broker-logo.png"
+            alt="Broker PDF"
+            width={28}
+            height={28}
+            className="w-7 h-7 shrink-0 border border-[#c4a265]/40 bg-[#0c1f33]"
+            title="Broker PDF"
+          />
           {renderAiPill()}
 
           <div
             ref={openGroupRef}
-            className="flex items-center h-8 rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0"
+            className="flex items-center h-8 bg-[#16304a] border border-[#c4a265]/35 overflow-hidden divide-x divide-[#c4a265]/25 shrink-0"
           >
             <button
               onClick={() => {
@@ -257,9 +267,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onOpen();
               }}
               title="Open PDF, Word doc, or photo (⌘O)"
-              className="h-full px-2 flex items-center gap-1.5 hover:bg-slate-700/90 text-slate-100 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
+              className="h-full px-2 flex items-center gap-1.5 hover:bg-[#1e3f60] text-[#fffaf3] text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <FolderOpen className="w-3.5 h-3.5 text-[#c4a265] shrink-0" />
               <span>Open</span>
             </button>
             <button
@@ -269,8 +279,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               aria-label="Open Recent Files"
               className={`h-full px-1.5 flex items-center justify-center transition cursor-pointer ${
                 openMenu === "recents"
-                  ? "bg-sky-600 text-white"
-                  : "hover:bg-slate-700/90 text-slate-300 hover:text-white"
+                  ? "bg-[#c4a265] text-[#0c1f33]"
+                  : "hover:bg-[#1e3f60] text-[#cfc4b3] hover:text-[#fffaf3]"
               }`}
             >
               <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -281,7 +291,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <>
               <div
                 ref={saveGroupRef}
-                className="flex items-center h-8 rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0"
+                className="flex items-center h-8 bg-[#16304a] border border-[#c4a265]/35 overflow-hidden divide-x divide-[#c4a265]/25 shrink-0"
               >
                 <button
                   onClick={() => {
@@ -289,13 +299,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                     onSave();
                   }}
                   title="Save (⌘S)"
-                  className="h-full px-2 flex items-center gap-1.5 hover:bg-slate-700/90 text-slate-100 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
+                  className="h-full px-2 flex items-center gap-1.5 hover:bg-[#1e3f60] text-[#fffaf3] text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
                 >
-                  <Save className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <Save className="w-3.5 h-3.5 text-[#84b8a8] shrink-0" />
                   <span>Save</span>
                   {isDirty && (
                     <span
-                      className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                      className="w-1.5 h-1.5 rounded-full bg-[#c4a265] shrink-0"
                       title="Unsaved changes"
                     />
                   )}
@@ -307,8 +317,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                   aria-label="Save options"
                   className={`h-full px-1.5 flex items-center justify-center transition cursor-pointer ${
                     openMenu === "save"
-                      ? "bg-sky-600 text-white"
-                      : "hover:bg-slate-700/90 text-slate-300 hover:text-white"
+                      ? "bg-[#c4a265] text-[#0c1f33]"
+                      : "hover:bg-[#1e3f60] text-[#cfc4b3] hover:text-[#fffaf3]"
                   }`}
                 >
                   <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -322,9 +332,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     ? `Push to Cloud Sync (${activeFolderName}) — ⌘⌥S`
                     : "Push to Broker Cloud Sync (⌘⌥S)"
                 }
-                className="h-8 px-2 flex items-center gap-1.5 rounded-md bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
+                className="h-8 px-2 flex items-center gap-1.5 bg-[#16304a] hover:bg-[#1e3f60] border border-[#c4a265]/40 text-[#f3dfb8] text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                <CloudUpload className="w-3.5 h-3.5 text-[#c4a265] shrink-0" />
                 <span className="hidden xl:inline">Cloud Sync</span>
                 <span className="xl:hidden">Sync</span>
               </button>
@@ -332,7 +342,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 onClick={onSendESign}
                 title="Send Current PDF for E-Sign in Broker Studio (⌘⇧E)"
-                className="h-8 px-2.5 flex items-center gap-1.5 rounded-md bg-emerald-600/25 hover:bg-emerald-600/35 border border-emerald-500/45 text-emerald-300 text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
+                className="h-8 px-2 flex items-center gap-1.5 bg-[#2f5d50] hover:bg-[#244a3f] border border-[#c4a265]/45 text-[#fffaf3] text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
               >
                 <FileSignature className="w-3.5 h-3.5 shrink-0" />
                 <span>E-Sign</span>
@@ -343,15 +353,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             onClick={onToggleCloudDrawer}
             title="Deal Folders, Disclosures & E-Sign Studio (⌘E)"
-            className={`h-8 px-2 flex items-center gap-1.5 rounded-md border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+            className={`h-8 px-2 flex items-center gap-1.5 border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
               showCloudDrawer
-                ? "bg-emerald-600 border-emerald-500 text-white"
-                : "bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/70 text-slate-200"
+                ? "bg-[#c4a265] border-[#c4a265] text-[#0c1f33] font-semibold"
+                : "bg-[#16304a] hover:bg-[#1e3f60] border-[#c4a265]/35 text-[#fffaf3]"
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                cloudConnected ? "bg-emerald-400" : "bg-slate-500"
+                cloudConnected ? "bg-[#4aa387]" : "bg-[#8c8476]"
               }`}
             />
             <FolderKanban className="w-3.5 h-3.5 shrink-0" />
@@ -362,15 +372,15 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               onClick={onToggleEmailDrawer}
               title="Search Gmail, Google Drive, Outlook & OneDrive (⌘⇧M)"
-              className={`h-8 px-2.5 flex items-center gap-1.5 rounded-md border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+              className={`h-8 px-2.5 flex items-center gap-1.5 border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                 showEmailDrawer
-                  ? "bg-sky-600 border-sky-500 text-white"
-                  : "bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/70 text-slate-200"
+                  ? "bg-[#c4a265] border-[#c4a265] text-[#0c1f33] font-semibold"
+                  : "bg-[#16304a] hover:bg-[#1e3f60] border-[#c4a265]/35 text-[#fffaf3]"
               }`}
             >
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  emailCloudConnected ? "bg-emerald-400" : "bg-slate-500"
+                  emailCloudConnected ? "bg-[#4aa387]" : "bg-[#8c8476]"
                 }`}
               />
               <Inbox className="w-3.5 h-3.5 shrink-0" />
@@ -379,11 +389,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        {/* Center: Navigation, Zoom & Undo */}
+        {/* Center: Navigation, Zoom & Prominent Undo/Redo */}
         {hasDocument ? (
           <div className="flex items-center gap-1.5 shrink-0">
             <div
-              className="hidden 2xl:block text-xs text-slate-400 truncate max-w-44 mr-1"
+              className="hidden 2xl:block text-xs text-[#cfc4b3] truncate max-w-44 mr-1"
               title={documentName}
             >
               {documentName}
@@ -391,7 +401,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <form
               onSubmit={handlePageSubmit}
-              className="h-8 px-2 flex items-center gap-1 rounded-md bg-slate-800/90 border border-slate-700/70 whitespace-nowrap shrink-0"
+              className="h-8 px-2 flex items-center gap-1 bg-[#16304a] border border-[#c4a265]/35 whitespace-nowrap shrink-0"
             >
               <input
                 type="text"
@@ -399,77 +409,86 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onChange={(e) => setPageInput(e.target.value)}
                 onBlur={() => setPageInput(String(currentPage))}
                 aria-label="Current page"
-                className="w-8 h-5 text-center bg-slate-900 border border-slate-700 rounded text-xs font-medium text-slate-100 leading-none focus:outline-none focus:border-sky-500"
+                className="w-8 h-5 text-center bg-[#081523] border border-[#c4a265]/40 text-xs font-medium text-[#fffaf3] leading-none focus:outline-none focus:border-[#c4a265]"
               />
-              <span className="text-xs font-medium leading-none text-slate-400 whitespace-nowrap">
+              <span className="text-xs font-medium leading-none text-[#cfc4b3] whitespace-nowrap">
                 / {totalPages}
               </span>
             </form>
 
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <div className="h-8 flex items-center bg-[#16304a] border border-[#c4a265]/45 overflow-hidden divide-x divide-[#c4a265]/30 shrink-0">
               <button
                 onClick={onZoomOut}
-                title="Zoom Out (⌘-)"
-                className="h-full px-1.5 flex items-center justify-center hover:bg-slate-700/90 text-slate-300 shrink-0 transition cursor-pointer"
+                title="Zoom Out (⌘− or Pinch In)"
+                aria-label="Zoom Out"
+                className="h-full px-2 flex items-center justify-center hover:bg-[#1e3f60] text-[#c4a265] hover:text-[#fffaf3] shrink-0 transition cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5 shrink-0" />
               </button>
               <button
                 onClick={onFitWidth}
                 title="Fit Width — Single Page Continuous Scroll (⌘9)"
-                className={`h-full px-2 flex items-center justify-center text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-2 flex items-center justify-center text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   zoomMode === "fit-width"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33]"
+                    : "text-[#fffaf3] hover:bg-[#1e3f60]"
                 }`}
               >
-                {zoomMode === "fit-width" ? "Fit" : `${Math.round(zoomPercent)}%`}
+                {zoomMode === "fit-width" ? `Fit · ${Math.round(zoomPercent)}%` : `${Math.round(zoomPercent)}%`}
               </button>
               <button
                 onClick={onZoomIn}
-                title="Zoom In (⌘+)"
-                className="h-full px-1.5 flex items-center justify-center hover:bg-slate-700/90 text-slate-300 shrink-0 transition cursor-pointer"
+                title="Zoom In (⌘+ or Pinch Out)"
+                aria-label="Zoom In"
+                className="h-full px-2 flex items-center justify-center hover:bg-[#1e3f60] text-[#c4a265] hover:text-[#fffaf3] shrink-0 transition cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5 shrink-0" />
               </button>
             </div>
 
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <div className="h-8 flex items-center border border-[#c4a265] overflow-hidden divide-x divide-[#c4a265]/35 shrink-0">
               <button
                 onClick={onUndo}
                 disabled={!canUndo}
-                title="Undo (⌘Z)"
-                className="h-full px-1.5 flex items-center justify-center hover:bg-slate-700/90 text-slate-300 disabled:opacity-30 disabled:pointer-events-none shrink-0 transition cursor-pointer"
+                title="Undo last action (⌘Z)"
+                className="undo-prominent-btn h-full px-2.5 flex items-center gap-1.5 text-xs leading-none whitespace-nowrap shrink-0 transition cursor-pointer disabled:pointer-events-none"
               >
                 <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Undo</span>
+                {undoCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold leading-none bg-[#0c1f33] text-[#fffaf3]">
+                    {undoCount}
+                  </span>
+                )}
               </button>
               <button
                 onClick={onRedo}
                 disabled={!canRedo}
                 title="Redo (⌘⇧Z)"
-                className="h-full px-1.5 flex items-center justify-center hover:bg-slate-700/90 text-slate-300 disabled:opacity-30 disabled:pointer-events-none shrink-0 transition cursor-pointer"
+                aria-label="Redo"
+                className="h-full px-2 flex items-center justify-center bg-[#16304a] hover:bg-[#1e3f60] text-[#fffaf3] disabled:opacity-35 disabled:pointer-events-none shrink-0 transition cursor-pointer"
               >
                 <Redo2 className="w-3.5 h-3.5 shrink-0" />
               </button>
             </div>
           </div>
         ) : (
-          <div className="text-xs font-medium leading-none text-slate-400 tracking-wide whitespace-nowrap truncate">
-            Broker PDF — Real Estate Offer, Counter &amp; E-Sign Editor
+          <div className="font-egan-display text-xs font-medium leading-none text-[#cfc4b3] tracking-wide whitespace-nowrap truncate">
+            Broker PDF &mdash; Real Estate Offer, Counter &amp; E-Sign Editor
           </div>
         )}
 
-        {/* Right: Pages / Grid, Markup, Tools Menu */}
+        {/* Right: Pages / Grid, Markup, Tools, Print, Email */}
         {hasDocument ? (
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <div className="h-8 flex items-center bg-[#16304a] border border-[#c4a265]/35 overflow-hidden divide-x divide-[#c4a265]/25 shrink-0">
               <button
                 onClick={onToggleThumbnails}
                 title="Toggle Page Thumbnails (⌘B)"
                 className={`h-full px-2 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   showThumbnails && !showPageGrid
-                    ? "bg-sky-600/25 text-sky-300"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                    : "text-[#fffaf3] hover:bg-[#1e3f60]"
                 }`}
               >
                 <PanelLeft className="w-3.5 h-3.5 shrink-0" />
@@ -480,8 +499,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 title="Open Visual Page Grid Organizer"
                 className={`h-full px-2 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   showPageGrid
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                    : "text-[#fffaf3] hover:bg-[#1e3f60]"
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
@@ -491,14 +510,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <button
               onClick={onToggleAnnotateBar}
-              title="Show / Hide Markup Bar (Highlight, Shapes, Text, Sign, Redact)"
-              className={`h-8 px-2 flex items-center gap-1.5 rounded-md border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+              title="Show / Hide Markup Bar (Counter, Strike, Highlight, Text, Sign, Redact)"
+              className={`h-8 px-2 flex items-center gap-1.5 border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                 showAnnotateBar
-                  ? "bg-sky-600/25 text-sky-300 border-sky-500/40"
-                  : "bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/70 text-slate-200"
+                  ? "bg-[#c4a265]/25 text-[#f3dfb8] border-[#c4a265]"
+                  : "bg-[#16304a] hover:bg-[#1e3f60] border-[#c4a265]/35 text-[#fffaf3]"
               }`}
             >
-              <PenTool className="w-3.5 h-3.5 shrink-0" />
+              <PenTool className="w-3.5 h-3.5 text-[#c4a265] shrink-0" />
               <span>Markup</span>
             </button>
 
@@ -506,25 +525,41 @@ export const TopBar: React.FC<TopBarProps> = ({
               ref={toolsButtonRef}
               onClick={() => toggleAnchoredMenu("tools", toolsButtonRef.current, 256)}
               aria-expanded={openMenu === "tools"}
-              title="Assemble, Clean Up Scans, Compress PDF"
-              className={`h-8 px-2 flex items-center gap-1.5 rounded-md border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+              title="Assemble, Clean Up Scans, Compress PDF, Security"
+              className={`h-8 px-2 flex items-center gap-1.5 border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                 openMenu === "tools"
-                  ? "bg-sky-600 border-sky-500 text-white"
-                  : "bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/70 text-slate-200"
+                  ? "bg-[#c4a265] border-[#c4a265] text-[#0c1f33] font-semibold"
+                  : "bg-[#16304a] hover:bg-[#1e3f60] border-[#c4a265]/35 text-[#fffaf3]"
               }`}
             >
-              <Wrench className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <Wrench
+                className={`w-3.5 h-3.5 shrink-0 ${openMenu === "tools" ? "text-[#0c1f33]" : "text-[#c4a265]"}`}
+              />
               <span>Tools</span>
               <ChevronDown className="w-3.5 h-3.5 shrink-0" />
             </button>
 
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <button
+              onClick={() => {
+                setOpenMenu(null);
+                onPrint();
+              }}
+              disabled={isPrinting}
+              title="Print PDF (⌘P)"
+              aria-label="Print PDF"
+              className="h-8 px-2 flex items-center gap-1.5 bg-[#16304a] hover:bg-[#1e3f60] disabled:opacity-50 border border-[#c4a265]/35 text-[#fffaf3] text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer disabled:cursor-wait"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#c4a265] shrink-0" />
+              <span className="hidden xl:inline">{isPrinting ? "Printing…" : "Print"}</span>
+            </button>
+
+            <div className="h-8 flex items-center bg-[#16304a] border border-[#c4a265]/35 overflow-hidden divide-x divide-[#c4a265]/25 shrink-0">
               <button
                 onClick={onEmail}
                 title="Draft Email in Gmail or Outlook (Draft-Only)"
-                className="h-full px-2 flex items-center gap-1.5 hover:bg-slate-700/90 text-slate-100 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
+                className="h-full px-2 flex items-center gap-1.5 hover:bg-[#1e3f60] text-[#fffaf3] text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <Mail className="w-3.5 h-3.5 text-[#c4a265] shrink-0" />
                 <span>Email</span>
               </button>
               <button
@@ -533,13 +568,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                 aria-label="Email & Drive Browser"
                 className={`h-full px-2 flex items-center gap-1 transition cursor-pointer ${
                   showEmailDrawer
-                    ? "bg-sky-600 text-white"
-                    : "hover:bg-slate-700/90 text-slate-200"
+                    ? "bg-[#c4a265] text-[#0c1f33]"
+                    : "hover:bg-[#1e3f60] text-[#fffaf3]"
                 }`}
               >
                 <span
                   className={`w-2 h-2 rounded-full shrink-0 ${
-                    emailCloudConnected ? "bg-emerald-400" : "bg-slate-500"
+                    emailCloudConnected ? "bg-[#4aa387]" : "bg-[#8c8476]"
                   }`}
                 />
                 <Inbox className="w-3.5 h-3.5 shrink-0" />
@@ -556,7 +591,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div
           ref={popoverRef}
           style={{ top: menuPos.top, left: menuPos.left }}
-          className="fixed z-50 w-80 rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl shadow-black/70 overflow-hidden"
+          className="fixed z-50 w-80 border border-[#cfc4b3] bg-[#fffaf3] text-[#1c1915] shadow-2xl overflow-hidden"
         >
           <RecentFilesList
             entries={recentFiles}
@@ -579,47 +614,61 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div
           ref={popoverRef}
           style={{ top: menuPos.top, left: menuPos.left }}
-          className="fixed z-50 w-56 rounded-xl border border-slate-700/90 bg-slate-900 p-1.5 shadow-2xl shadow-black/70 space-y-0.5 text-xs"
+          className="fixed z-50 w-56 border border-[#cfc4b3] bg-[#fffaf3] text-[#1c1915] p-1.5 shadow-2xl space-y-0.5 text-xs"
         >
           <button
             onClick={() => {
               setOpenMenu(null);
               onSaveAs();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-center justify-between text-slate-100 cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-center justify-between text-[#1c1915] cursor-pointer"
           >
             <span>Save As…</span>
-            <span className="text-[10px] text-slate-400">⌘⇧S</span>
+            <span className="text-[10px] text-[#6b6459]">⌘⇧S</span>
           </button>
           <button
             onClick={() => {
               setOpenMenu(null);
               onPushCloudSync();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-center justify-between text-sky-300 cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-center justify-between text-[#0c1f33] font-medium cursor-pointer"
           >
             <span>Push to Cloud Sync…</span>
-            <span className="text-[10px] text-slate-400">⌘⌥S</span>
+            <span className="text-[10px] text-[#6b6459]">⌘⌥S</span>
           </button>
           <button
             onClick={() => {
               setOpenMenu(null);
               onSendESign();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-center justify-between text-emerald-300 cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-center justify-between text-[#2f5d50] font-semibold cursor-pointer"
           >
             <span>Send for E-Sign…</span>
-            <span className="text-[10px] text-slate-400">⌘⇧E</span>
+            <span className="text-[10px] text-[#6b6459]">⌘⇧E</span>
           </button>
-          <div className="my-1 border-t border-slate-800" />
+          <div className="my-1 border-t border-[#d9d0c2]" />
+          <button
+            onClick={() => {
+              setOpenMenu(null);
+              onPrint();
+            }}
+            disabled={isPrinting}
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] disabled:opacity-50 flex items-center justify-between text-[#1c1915] cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <Printer className="w-3.5 h-3.5 text-[#0c1f33]" />
+              <span>{isPrinting ? "Preparing Print…" : "Print…"}</span>
+            </span>
+            <span className="text-[10px] text-[#6b6459]">⌘P</span>
+          </button>
           <button
             onClick={() => {
               setOpenMenu(null);
               onEmail();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-slate-200 cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-center gap-2 text-[#1c1915] cursor-pointer"
           >
-            <Mail className="w-3.5 h-3.5 text-sky-400" />
+            <Mail className="w-3.5 h-3.5 text-[#85602e]" />
             <span>Email PDF…</span>
           </button>
         </div>
@@ -630,19 +679,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div
           ref={popoverRef}
           style={{ top: menuPos.top, left: menuPos.left }}
-          className="fixed z-50 w-64 rounded-xl border border-slate-700/90 bg-slate-900 p-1.5 shadow-2xl shadow-black/70 space-y-0.5 text-xs"
+          className="fixed z-50 w-64 border border-[#cfc4b3] bg-[#fffaf3] text-[#1c1915] p-1.5 shadow-2xl space-y-0.5 text-xs"
         >
           <button
             onClick={() => {
               setOpenMenu(null);
               onOpenAssemble();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-start gap-2.5 text-left cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-start gap-2.5 text-left cursor-pointer"
           >
-            <Layers className="w-4 h-4 text-indigo-400 mt-0.5 shrink-0" />
+            <Layers className="w-4 h-4 text-[#0c1f33] mt-0.5 shrink-0" />
             <div>
-              <div className="font-medium text-slate-100">Assemble From 2nd PDF</div>
-              <div className="text-[11px] text-slate-400">Side-by-side page picker &amp; merge</div>
+              <div className="font-semibold text-[#1c1915]">Assemble From 2nd PDF</div>
+              <div className="text-[11px] text-[#6b6459]">Side-by-side page picker &amp; merge</div>
             </div>
           </button>
 
@@ -651,12 +700,12 @@ export const TopBar: React.FC<TopBarProps> = ({
               setOpenMenu(null);
               onOpenScanCleanup();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-start gap-2.5 text-left cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-start gap-2.5 text-left cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+            <Sparkles className="w-4 h-4 text-[#a67c3d] mt-0.5 shrink-0" />
             <div>
-              <div className="font-medium text-slate-100">Clean Up Scans</div>
-              <div className="text-[11px] text-slate-400">Remove blanks &amp; brighten pages</div>
+              <div className="font-semibold text-[#1c1915]">Clean Up Scans</div>
+              <div className="text-[11px] text-[#6b6459]">Remove blanks &amp; brighten pages</div>
             </div>
           </button>
 
@@ -665,26 +714,26 @@ export const TopBar: React.FC<TopBarProps> = ({
               setOpenMenu(null);
               onOpenCompress();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-start gap-2.5 text-left cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-start gap-2.5 text-left cursor-pointer"
           >
-            <Minimize2 className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
+            <Minimize2 className="w-4 h-4 text-[#2f5d50] mt-0.5 shrink-0" />
             <div>
-              <div className="font-medium text-slate-100">Compress PDF</div>
-              <div className="text-[11px] text-slate-400">Shrink file under portal MB limit</div>
+              <div className="font-semibold text-[#1c1915]">Compress PDF</div>
+              <div className="text-[11px] text-[#6b6459]">Shrink file under portal MB limit</div>
             </div>
           </button>
 
-          <div className="my-1 border-t border-slate-800" />
+          <div className="my-1 border-t border-[#d9d0c2]" />
 
           <button
             onClick={() => {
               setOpenMenu(null);
               onEmail();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-center gap-2.5 text-left cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-center gap-2.5 text-left cursor-pointer"
           >
-            <Mail className="w-4 h-4 text-sky-400 shrink-0" />
-            <div className="font-medium text-slate-100">Email Draft…</div>
+            <Mail className="w-4 h-4 text-[#85602e] shrink-0" />
+            <div className="font-semibold text-[#1c1915]">Email Draft…</div>
           </button>
 
           <button
@@ -692,10 +741,10 @@ export const TopBar: React.FC<TopBarProps> = ({
               setOpenMenu(null);
               onOpenSecurity();
             }}
-            className="w-full px-3 py-2 rounded-lg hover:bg-slate-800 flex items-center gap-2.5 text-left cursor-pointer"
+            className="w-full px-3 py-2 hover:bg-[#ede6d9] flex items-center gap-2.5 text-left cursor-pointer"
           >
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <div className="font-medium text-slate-100">Security, ESIGN &amp; SOC 2…</div>
+            <ShieldCheck className="w-4 h-4 text-[#2f5d50] shrink-0" />
+            <div className="font-semibold text-[#1c1915]">Security, ESIGN &amp; SOC 2…</div>
           </button>
         </div>
       )}

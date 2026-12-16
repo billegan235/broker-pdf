@@ -1,8 +1,17 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, systemPreferences } from "electron";
 import { AiLiveSessionManager } from "./aiLiveSession";
-import { draftEmailWithAi, runAiCommand, runSignatureAudit, testGeminiConnection } from "./aiService";
+import {
+  analyzeDocumentWithAi,
+  classifyDocumentForDealFolder,
+  draftEmailWithAi,
+  runAiCommand,
+  runSignatureAudit,
+  testGeminiConnection,
+} from "./aiService";
 import {
   clearStoredGeminiApiKey,
   getAiStatus,
@@ -80,6 +89,8 @@ import type {
   OpenFileResult,
   OutlookDraftPayload,
   PageSourceFileResult,
+  PrintPdfDirectPayload,
+  PrintWindowOptions,
   RecentFileEntry,
   SavedStamp,
 } from "./types";
@@ -395,6 +406,11 @@ function buildAppMenu(): void {
           label: "Email PDF…",
           click: () => sendMenuCommand("email"),
         },
+        {
+          label: "Print…",
+          accelerator: "CmdOrCtrl+P",
+          click: () => sendMenuCommand("print"),
+        },
         { type: "separator" },
         {
           label: "Close Tab",
@@ -424,8 +440,23 @@ function buildAppMenu(): void {
         },
         { type: "separator" },
         { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
+        {
+          label: "Copy",
+          accelerator: "CmdOrCtrl+C",
+          click: (_menuItem, browserWindow) => {
+            const targetWin =
+              browserWindow instanceof BrowserWindow
+                ? browserWindow
+                : BrowserWindow.getFocusedWindow();
+            targetWin?.webContents.copy();
+            sendMenuCommand("copy-smart");
+          },
+        },
+        {
+          label: "Paste",
+          accelerator: "CmdOrCtrl+V",
+          click: () => sendMenuCommand("paste-smart"),
+        },
         { role: "selectAll" },
       ],
     },
@@ -570,7 +601,7 @@ function createWindow(initialFile?: OpenFileResult): BrowserWindow {
     minHeight: 640,
     ...(x !== undefined && y !== undefined ? { x, y } : {}),
     title: "Broker PDF",
-    backgroundColor: "#020617",
+    backgroundColor: "#f6f1e8",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -596,6 +627,11 @@ function createWindow(initialFile?: OpenFileResult): BrowserWindow {
     win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
   }
 
+  // Keep Chromium visual page zoom locked at 1x so trackpad pinch scales PDF pages crisply instead of the chrome
+  win.webContents.on("did-finish-load", () => {
+    void win.webContents.setVisualZoomLevelLimits(1, 1);
+  });
+
   // Native right-click Cut / Copy / Paste menu for all inputs & text selections
   win.webContents.on("context-menu", (_event, params) => {
     const items: Electron.MenuItemConstructorOptions[] = [];
@@ -607,8 +643,14 @@ function createWindow(initialFile?: OpenFileResult): BrowserWindow {
         { type: "separator" },
         { role: "selectAll", enabled: params.editFlags.canSelectAll }
       );
-    } else if (params.selectionText && params.selectionText.trim()) {
-      items.push({ role: "copy" });
+    } else {
+      if (params.selectionText && params.selectionText.trim()) {
+        items.push({ role: "copy" });
+      }
+      items.push({
+        label: "Paste onto Page",
+        click: () => sendMenuCommand("paste-onto-page"),
+      });
     }
     if (items.length > 0) {
       Menu.buildFromTemplate(items).popup({ window: win });
@@ -647,12 +689,40 @@ function createWindow(initialFile?: OpenFileResult): BrowserWindow {
   return win;
 }
 
+function focusOrCreateWindow(): void {
+  const target = getTargetWindowEntry();
+  if (target && !target.win.isDestroyed()) {
+    if (target.win.isMinimized()) target.win.restore();
+    target.win.focus();
+    return;
+  }
+  if (app.isReady()) {
+    createWindow();
+  }
+}
+
+try {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient("brokerpdf", process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient("brokerpdf");
+  }
+} catch {
+  // Ignore protocol registration errors in restricted environments
+}
+
 // Capture macOS double-click file launches even before ready
 app.on("open-file", (event, filePath) => {
   event.preventDefault();
   if (classifyFileExtension(filePath) !== "unsupported") {
     void dispatchExternalFile(filePath);
   }
+});
+
+// Capture brokerpdf:// deep links
+app.on("open-url", (event) => {
+  event.preventDefault();
+  focusOrCreateWindow();
 });
 
 const gotLock = app.requestSingleInstanceLock();
@@ -664,17 +734,47 @@ if (!gotLock) {
     for (const filePath of files) {
       void dispatchExternalFile(filePath);
     }
-    const target = getTargetWindowEntry();
-    if (target && !target.win.isDestroyed()) {
-      if (target.win.isMinimized()) target.win.restore();
-      target.win.focus();
-    }
+    focusOrCreateWindow();
   });
 
   app.whenReady().then(() => {
     for (const filePath of extractSupportedPathsFromArgv(process.argv)) {
       startupPendingPaths.push(filePath);
     }
+
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+      if (permission === "media") {
+        return (
+          process.platform !== "darwin" ||
+          systemPreferences.getMediaAccessStatus("microphone") === "granted"
+        );
+      }
+      return false;
+    });
+
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      if (permission === "media") {
+        if (process.platform === "darwin") {
+          const status = systemPreferences.getMediaAccessStatus("microphone");
+          if (status === "granted") {
+            callback(true);
+            return;
+          }
+          if (status === "denied" || status === "restricted") {
+            callback(false);
+            return;
+          }
+          void systemPreferences
+            .askForMediaAccess("microphone")
+            .then(callback)
+            .catch(() => callback(false));
+          return;
+        }
+        callback(true);
+        return;
+      }
+      callback(false);
+    });
 
     buildAppMenu();
     registerIpcHandlers();
@@ -703,6 +803,32 @@ function getStampsFilePath(): string {
   return path.join(app.getPath("userData"), "stamps.json");
 }
 
+function writeTempPrintPdf(filename: string, bytes: Uint8Array): string {
+  const dir = path.join(os.tmpdir(), "broker-pdf-print");
+  fs.mkdirSync(dir, { recursive: true });
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      const stat = fs.statSync(full);
+      if (stat.isFile() && stat.mtimeMs < cutoff) {
+        fs.unlinkSync(full);
+      }
+    }
+  } catch {
+    // Ignore stale print cleanup errors
+  }
+  const stem =
+    path
+      .basename(filename || "document.pdf")
+      .replace(/\.pdf$/i, "")
+      .replace(/[^a-zA-Z0-9._ -]/g, "_")
+      .trim() || "document";
+  const target = path.join(dir, `${stem}_${Date.now()}.pdf`);
+  fs.writeFileSync(target, Buffer.from(bytes));
+  return target;
+}
+
 function registerIpcHandlers(): void {
   ipcMain.on("app:renderer-ready", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -714,6 +840,203 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipboard:read-text", () => clipboard.readText());
+
+  ipcMain.handle("clipboard:read-payload", () => {
+    const text = clipboard.readText();
+    const img = clipboard.readImage();
+    if (img && !img.isEmpty()) {
+      const size = img.getSize();
+      return {
+        text,
+        imageDataUrl: img.toDataURL(),
+        imageWidth: size.width,
+        imageHeight: size.height,
+      };
+    }
+    return { text };
+  });
+
+  ipcMain.handle("clipboard:write-text", (_event, text: string) => {
+    clipboard.writeText(typeof text === "string" ? text : "");
+  });
+
+  ipcMain.handle("clipboard:paste-native", (event) => {
+    const targetWin = BrowserWindow.fromWebContents(event.sender);
+    targetWin?.webContents.paste();
+  });
+
+  ipcMain.handle("print:get-printers", async (event) => {
+    try {
+      const raw = await event.sender.getPrintersAsync();
+      return {
+        ok: true,
+        platform: process.platform,
+        printers: raw.map((p) => ({
+          name: p.name,
+          displayName: p.displayName || p.name,
+          isDefault: Boolean(p.isDefault),
+          description: p.description || "",
+        })),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        platform: process.platform,
+        printers: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  ipcMain.handle("print:pdf-direct", async (event, payload: PrintPdfDirectPayload) => {
+    try {
+      const tempPath = writeTempPrintPdf(payload.filename || "document.pdf", payload.bytes);
+
+      if (payload.openInSystemViewer) {
+        if (process.platform === "darwin") {
+          await new Promise<void>((resolve, reject) => {
+            execFile("open", ["-a", "Preview", tempPath], { timeout: 10_000 }, (err) => {
+              if (!err) {
+                resolve();
+                return;
+              }
+              void shell.openPath(tempPath).then((openErr) => {
+                if (openErr) reject(new Error(openErr));
+                else resolve();
+              });
+            });
+          });
+          return {
+            ok: true,
+            message: "Opened selected pages in Preview — press ⌘P to print.",
+          };
+        }
+        const errMsg = await shell.openPath(tempPath);
+        return errMsg
+          ? { ok: false, error: errMsg }
+          : { ok: true, message: "Opened selected pages in your PDF viewer." };
+      }
+
+      if (process.platform === "darwin") {
+        const installed = await event.sender.getPrintersAsync();
+        const requested = String(payload.printerName || "").trim();
+        const target = requested
+          ? installed.find((p) => p.name === requested)
+          : installed.find((p) => p.isDefault) ?? installed[0];
+
+        if (!target) {
+          return {
+            ok: false,
+            error: requested
+              ? `Printer "${requested}" was not found.`
+              : "No printer is configured on this Mac. Click Open in Preview to print or save as PDF.",
+          };
+        }
+
+        const copies = Math.max(1, Math.min(99, Math.round(Number(payload.copies || 1))));
+        const safeTitle = (
+          path
+            .basename(payload.filename || "Broker PDF Document")
+            .replace(/[^\w .-]/g, "_")
+            .replace(/^-+/, "")
+            .trim() || "Broker PDF Document"
+        ).slice(0, 80);
+
+        const args: string[] = [
+          "-d",
+          target.name,
+          "-n",
+          String(copies),
+          "-t",
+          safeTitle,
+          "-o",
+          "fit-to-page",
+        ];
+
+        if (payload.duplex === "long-edge") {
+          args.push("-o", "sides=two-sided-long-edge");
+        } else if (payload.duplex === "short-edge") {
+          args.push("-o", "sides=two-sided-short-edge");
+        } else if (payload.duplex === "simplex") {
+          args.push("-o", "sides=one-sided");
+        }
+
+        if (payload.color === false) {
+          args.push("-o", "ColorModel=Gray");
+        }
+
+        args.push("--", tempPath);
+
+        await new Promise<void>((resolve, reject) => {
+          execFile("/usr/bin/lp", args, { timeout: 20_000 }, (err, _stdout, stderr) => {
+            if (err) {
+              reject(new Error((stderr || "").trim() || err.message));
+              return;
+            }
+            resolve();
+          });
+        });
+
+        return {
+          ok: true,
+          message: `Sent to ${target.displayName || target.name}`,
+        };
+      }
+
+      return { ok: false, fallbackToWindowPrint: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  ipcMain.handle(
+    "window:print",
+    async (
+      event,
+      options?: PrintWindowOptions
+    ): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => {
+      if (event.sender.isDestroyed()) {
+        return { ok: false, error: "Window closed before printing." };
+      }
+      const duplexMode =
+        options?.duplex === "long-edge"
+          ? ("longEdge" as const)
+          : options?.duplex === "short-edge"
+            ? ("shortEdge" as const)
+            : options?.duplex === "simplex"
+              ? ("simplex" as const)
+              : undefined;
+      return await new Promise((resolve) => {
+        event.sender.print(
+          {
+            silent: Boolean(options?.silent),
+            printBackground: true,
+            ...(options?.deviceName ? { deviceName: options.deviceName } : {}),
+            ...(options?.copies
+              ? { copies: Math.max(1, Math.min(99, Math.round(options.copies))) }
+              : {}),
+            ...(typeof options?.color === "boolean" ? { color: options.color } : {}),
+            ...(duplexMode ? { duplexMode } : {}),
+          },
+          (success, failureReason) => {
+            if (success) {
+              resolve({ ok: true });
+              return;
+            }
+            const reason = String(failureReason || "");
+            if (/cancel/i.test(reason)) {
+              resolve({ ok: true, canceled: true });
+              return;
+            }
+            resolve({ ok: false, error: reason || "Print failed." });
+          }
+        );
+      });
+    }
+  );
 
   ipcMain.handle("window:open-external-url", async (_event, targetUrl: string) => {
     const clean = String(targetUrl || "").trim();
@@ -1145,9 +1468,72 @@ function registerIpcHandlers(): void {
     ) => runAiCommand(payload)
   );
 
+  ipcMain.handle(
+    "ai:analyze-document",
+    async (
+      _event,
+      payload: {
+        bytes: Uint8Array;
+        documentName: string;
+        totalPages: number;
+        currentPage: number;
+        question: string;
+        pageNumbers?: number[];
+      }
+    ) => analyzeDocumentWithAi(payload)
+  );
+
+  ipcMain.handle(
+    "ai:classify-deal-folder",
+    async (
+      _event,
+      payload: {
+        documentName: string;
+        textPreview?: string;
+        pdfBytes?: Uint8Array;
+        folders: BrokerDealFolder[];
+      }
+    ) => classifyDocumentForDealFolder(payload)
+  );
+
   ipcMain.handle("ai:search-local-files", async (_event, query: string) =>
     searchLocalFilesWithAi(query)
   );
+
+  ipcMain.handle("ai:check-mic-permission", async () => {
+    if (process.platform !== "darwin") {
+      return { ok: true, status: "granted" };
+    }
+    const status = systemPreferences.getMediaAccessStatus("microphone");
+    if (status === "granted") {
+      return { ok: true, status };
+    }
+    if (status === "denied" || status === "restricted") {
+      return {
+        ok: false,
+        status,
+        error:
+          "Microphone access is turned off for Broker PDF in System Settings → Privacy & Security → Microphone. Enable it there, or type in the AI bar instead.",
+      };
+    }
+    try {
+      const allowed = await systemPreferences.askForMediaAccess("microphone");
+      return allowed
+        ? { ok: true, status: "granted" }
+        : {
+            ok: false,
+            status: "denied",
+            error:
+              "Microphone permission was declined. You can still type or run Signature Audits in the AI bar.",
+          };
+    } catch (err) {
+      return {
+        ok: false,
+        status,
+        error: err instanceof Error ? err.message : "Could not check microphone access.",
+      };
+    }
+  });
 
   ipcMain.handle("ai:live-start", async (event, docContext: AiDocumentContext) => {
     const win = BrowserWindow.fromWebContents(event.sender);

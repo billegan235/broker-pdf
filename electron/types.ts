@@ -245,6 +245,16 @@ export interface AiActionCall {
   args: Record<string, unknown>;
 }
 
+export interface AiDealFolderClassificationResult {
+  ok: boolean;
+  matched?: boolean;
+  folderId?: string;
+  propertyAddress?: string;
+  confidence?: number;
+  model?: string;
+  skippedReason?: string;
+}
+
 export interface AiDocumentContext {
   hasDocument: boolean;
   documentName: string;
@@ -253,6 +263,7 @@ export interface AiDocumentContext {
   selectedPages: number[];
   folderName?: string;
   openTabNames: string[];
+  documentTextPreview?: string;
 }
 
 export interface AiCommandMessage {
@@ -286,9 +297,46 @@ export type AiLiveEvent =
     }
   | { type: "error"; message: string };
 
+export interface PrintDeviceInfo {
+  name: string;
+  displayName: string;
+  isDefault: boolean;
+  description?: string;
+}
+
+export type PrintDuplexMode = "simplex" | "long-edge" | "short-edge";
+
+export interface PrintPdfDirectPayload {
+  bytes: Uint8Array;
+  filename: string;
+  printerName?: string;
+  copies?: number;
+  color?: boolean;
+  duplex?: PrintDuplexMode;
+  openInSystemViewer?: boolean;
+}
+
+export interface PrintWindowOptions {
+  silent?: boolean;
+  deviceName?: string;
+  copies?: number;
+  color?: boolean;
+  duplex?: PrintDuplexMode;
+}
+
+export interface ClipboardPayload {
+  text: string;
+  imageDataUrl?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+}
+
 export interface BrokerPdfBridge {
   signalRendererReady: () => void;
   readClipboardText: () => Promise<string>;
+  readClipboardPayload: () => Promise<ClipboardPayload>;
+  writeClipboardText: (text: string) => Promise<void>;
+  pasteNative: () => Promise<void>;
   openNewWindow: (initialFile?: OpenFileResult) => Promise<void>;
   closeCurrentWindow: () => void;
   getPathForFile: (file: File) => string;
@@ -308,6 +356,23 @@ export interface BrokerPdfBridge {
     files: Array<{ name: string; bytes: Uint8Array }>
   ) => Promise<{ ok: boolean; canceled?: boolean; folderPath?: string; count?: number; error?: string }>;
   emailPdf: (filename: string, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
+  getPrinters: () => Promise<{
+    ok: boolean;
+    platform: string;
+    printers: PrintDeviceInfo[];
+    error?: string;
+  }>;
+  printPdfDirect: (payload: PrintPdfDirectPayload) => Promise<{
+    ok: boolean;
+    fallbackToWindowPrint?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  printWindow: (options?: PrintWindowOptions) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    error?: string;
+  }>;
   loadStamps: () => Promise<SavedStamp[]>;
   saveStamps: (stamps: SavedStamp[]) => Promise<boolean>;
   recents: {
@@ -355,9 +420,28 @@ export interface BrokerPdfBridge {
       docContext: AiDocumentContext;
       pdfBytes?: Uint8Array;
     }) => Promise<AiCommandResponse>;
+    analyzeDocument: (payload: {
+      bytes: Uint8Array;
+      documentName: string;
+      totalPages: number;
+      currentPage: number;
+      question: string;
+      pageNumbers?: number[];
+    }) => Promise<{ ok: boolean; answer?: string; error?: string }>;
+    classifyDealFolder: (payload: {
+      documentName: string;
+      textPreview?: string;
+      pdfBytes?: Uint8Array;
+      folders: BrokerDealFolder[];
+    }) => Promise<AiDealFolderClassificationResult>;
     searchLocalFiles: (query: string) => Promise<{
       ok: boolean;
       matches: AiLocalFileMatch[];
+      error?: string;
+    }>;
+    checkMicPermission: () => Promise<{
+      ok: boolean;
+      status: string;
       error?: string;
     }>;
     liveStart: (docContext: AiDocumentContext) => Promise<{ ok: boolean; error?: string }>;

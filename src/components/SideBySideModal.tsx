@@ -28,23 +28,23 @@ const MiniThumb: React.FC<MiniThumbProps> = ({ sources, page, index, checked, on
       onClick={onToggle}
       className={`relative rounded-xl p-2 border cursor-pointer transition ${
         checked
-          ? "border-indigo-400 bg-indigo-500/20"
-          : "border-slate-700 bg-slate-800/50 hover:border-slate-500"
+          ? "border-[#2f5d50] bg-[#2f5d50]/12"
+          : "border-[#cfc4b3] bg-[#f6f1e8] hover:border-[#a67c3d]"
       }`}
     >
       <div
-        className="w-full bg-white rounded overflow-hidden"
+        className="w-full bg-white ring-1 ring-[#cfc4b3] overflow-hidden"
         style={{ aspectRatio: `${eff.widthPt} / ${eff.heightPt}` }}
       >
         <canvas ref={canvasRef} className="w-full h-full object-contain block" />
       </div>
-      <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-200">
+      <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#1c1915]">
         <span>Page {index + 1}</span>
         <span
-          className={`w-4 h-4 rounded flex items-center justify-center border ${
+          className={`w-4 h-4 flex items-center justify-center border ${
             checked
-              ? "bg-indigo-500 border-indigo-400 text-white"
-              : "border-slate-600 bg-slate-900"
+              ? "bg-[#2f5d50] border-[#2f5d50] text-[#fffaf3]"
+              : "border-[#cfc4b3] bg-[#fffaf3]"
           }`}
         >
           {checked && <Check className="w-3 h-3" />}
@@ -141,37 +141,37 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-[#0c1f33]/45 backdrop-blur-xs flex items-center justify-center p-4 text-[#1c1915]">
+      <div className="w-full max-w-3xl bg-[#fffaf3] border border-[#cfc4b3] shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+        <div className="px-5 py-3.5 border-b border-[#cfc4b3] bg-[#f6f1e8] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-indigo-400" />
+            <Layers className="w-4 h-4 text-[#0c1f33]" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="font-egan-display text-sm font-bold text-[#0c1f33]">
                 Assemble from Another File
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#6b6459]">
                 Pick pages from another PDF, Word doc, or photo to insert or swap.
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
+            className="p-1.5 hover:bg-[#ede6d9] text-[#6b6459] hover:text-[#1c1915] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Source Picker Bar */}
-        <div className="px-5 py-3 bg-slate-950/50 border-b border-slate-800 space-y-2.5">
+        <div className="px-5 py-3 bg-[#f6f1e8] border-b border-[#cfc4b3] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button
                 onClick={handleOpenLocalSecond}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] text-[#fffaf3] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
               >
-                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+                <FolderOpen className="w-3.5 h-3.5 text-[#c4a265]" />
                 <span>Choose Local File…</span>
               </button>
               <button
@@ -179,24 +179,24 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
                   onClose();
                   onPickFromCloud();
                 }}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
               >
-                <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+                <Building2 className="w-3.5 h-3.5 text-[#2f5d50]" />
                 <span>Disclosures &amp; Deal Cloud…</span>
               </button>
             </div>
             {secondaryName && (
-              <div className="flex items-center gap-3 text-xs text-slate-300">
+              <div className="flex items-center gap-3 text-xs text-[#1c1915]">
                 <span className="truncate max-w-52 font-medium">{secondaryName}</span>
                 <button
                   onClick={() => setCheckedIds(new Set(secondaryPages.map((p) => p.id)))}
-                  className="text-sky-400 hover:underline cursor-pointer"
+                  className="text-[#0c1f33] font-medium hover:underline cursor-pointer"
                 >
                   All
                 </button>
                 <button
                   onClick={() => setCheckedIds(new Set())}
-                  className="text-slate-400 hover:underline cursor-pointer"
+                  className="text-[#6b6459] hover:underline cursor-pointer"
                 >
                   None
                 </button>
@@ -206,7 +206,7 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
 
           {openTabs.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-slate-400 mr-1">
+              <span className="text-[11px] font-medium text-[#6b6459] mr-1">
                 From Open Tab:
               </span>
               {openTabs.map((tab) => (
@@ -214,13 +214,13 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => loadFromTab(tab)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 border cursor-pointer transition ${
+                  className={`px-2.5 py-1 text-[11px] font-medium inline-flex items-center gap-1.5 border cursor-pointer transition ${
                     secondaryName === tab.documentName
-                      ? "bg-indigo-600 border-indigo-400 text-white"
-                      : "bg-slate-800/80 border-slate-700 text-slate-200 hover:bg-slate-700"
+                      ? "bg-[#0c1f33] border-[#c4a265] text-[#fffaf3]"
+                      : "bg-[#fffaf3] border-[#cfc4b3] text-[#1c1915] hover:bg-[#ede6d9]"
                   }`}
                 >
-                  <FileText className="w-3 h-3 text-sky-400 shrink-0" />
+                  <FileText className="w-3 h-3 text-[#a67c3d] shrink-0" />
                   <span className="truncate max-w-44">{tab.documentName}</span>
                   <span className="text-[10px] opacity-75">({tab.pages.length}p)</span>
                 </button>
@@ -230,12 +230,12 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
         </div>
 
         {/* Pages Grid */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-5 bg-[#fffaf3]">
           {secondaryPages.length === 0 ? (
             <div className="py-16 text-center space-y-2">
-              <Layers className="w-10 h-10 text-slate-600 mx-auto" />
-              <p className="text-sm text-slate-300">No secondary file loaded yet</p>
-              <p className="text-xs text-slate-500">
+              <Layers className="w-10 h-10 text-[#cfc4b3] mx-auto" />
+              <p className="text-sm text-[#1c1915] font-medium">No secondary file loaded yet</p>
+              <p className="text-xs text-[#6b6459]">
                 Choose a local PDF/image or pull a saved disclosure or contract from Deal Folders.
               </p>
             </div>
@@ -261,15 +261,15 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900">
-          <span className="text-xs text-slate-400">
+        <div className="px-5 py-3.5 border-t border-[#cfc4b3] flex flex-wrap items-center justify-between gap-2 bg-[#f6f1e8]">
+          <span className="text-xs text-[#6b6459]">
             {selectedPages.length} page{selectedPages.length === 1 ? "" : "s"} selected
           </span>
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => commit("replace-current")}
               disabled={selectedPages.length === 0}
-              className="px-3 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/35 border border-amber-500/40 disabled:opacity-40 text-amber-300 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 bg-[#c4a265] hover:bg-[#b59050] disabled:opacity-40 text-[#0c1f33] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Replace Page {currentPageNumber}</span>
@@ -277,15 +277,15 @@ export const SideBySideModal: React.FC<SideBySideModalProps> = ({
             <button
               onClick={() => commit("after-current")}
               disabled={selectedPages.length === 0}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 bg-[#0c1f33] hover:bg-[#16304a] disabled:opacity-40 text-[#fffaf3] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5 text-[#c4a265]" />
               <span>Insert After Page {currentPageNumber}</span>
             </button>
             <button
               onClick={() => commit("end")}
               disabled={selectedPages.length === 0}
-              className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+              className="px-3 py-1.5 bg-[#2f5d50] hover:bg-[#244a3f] disabled:opacity-40 text-[#fffaf3] text-xs font-medium cursor-pointer"
             >
               Append to End
             </button>

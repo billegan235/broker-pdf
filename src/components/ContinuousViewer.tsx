@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Calendar,
   CheckSquare,
   Circle,
+  ClipboardPaste,
   Cloud,
+  Copy,
   Eraser,
   EyeOff,
   FilePlus2,
@@ -19,12 +21,21 @@ import {
   Strikethrough,
   Trash2,
   Type,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { RecentFileEntry, SavedStamp } from "../../electron/types";
 import { BROKER_TAB_DRAG_MIME } from "../lib/tabManager";
 import type { ActiveTool, PageAnnotation, PageRef, SourceAsset } from "../types/pdf";
 import { getEffectivePageSize, nextId } from "../lib/pdfEngine";
-import { renderBasePageToCanvas } from "../lib/pdfRender";
+import { renderBasePageToCanvas, renderTextLayerToDiv } from "../lib/pdfRender";
+import {
+  clampZoomScale,
+  computeAnchoredScroll,
+  computePinchZoomScale,
+  computeWheelZoomScale,
+} from "../lib/zoomMath";
 import { RecentFilesList } from "./RecentFilesList";
 
 const HIGHLIGHT_SWATCHES = [
@@ -104,6 +115,7 @@ interface PageCanvasProps {
   onAddAnnotation: (pageId: string, ann: PageAnnotation) => void;
   onUpdateAnnotation: (pageId: string, annId: string, patch: Partial<PageAnnotation>) => void;
   onDeleteAnnotation: (pageId: string, annId: string) => void;
+  onCopyAnnotation: (pageId: string, ann: PageAnnotation) => void;
   onOpenStampModal: () => void;
   registerPageEl: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
@@ -124,11 +136,13 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onCopyAnnotation,
   onOpenStampModal,
   registerPageEl,
 }) => {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
   const editingInputRef = useRef<HTMLInputElement>(null);
   const didDragMoveRef = useRef(false);
   const wasSelectedOnDownRef = useRef(false);
@@ -195,7 +209,24 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
     return () => obs.disconnect();
   }, []);
 
-  const renderKey = `${page.sourceId}-${page.sourcePageIndex}-${page.baseRotation}-${page.rotationDelta}-${page.enhancedImageBytes?.byteLength ?? 0}-${Math.round(displayWidthPx)}`;
+  const [settledWidthPx, setSettledWidthPx] = useState(() => Math.round(displayWidthPx));
+  const lastContentSigRef = useRef("");
+  const contentSig = `${page.id}-${page.sourceId}-${page.sourcePageIndex}-${page.baseRotation}-${page.rotationDelta}-${page.enhancedImageBytes?.byteLength ?? 0}`;
+
+  useEffect(() => {
+    const target = Math.round(displayWidthPx);
+    if (lastContentSigRef.current !== contentSig) {
+      lastContentSigRef.current = contentSig;
+      setSettledWidthPx(target);
+      return;
+    }
+    if (target === settledWidthPx) return;
+    const t = window.setTimeout(() => setSettledWidthPx(target), 110);
+    return () => window.clearTimeout(t);
+  }, [contentSig, displayWidthPx, settledWidthPx]);
+
+  const settledHeightPx = Math.round((settledWidthPx * eff.heightPt) / Math.max(1, eff.widthPt));
+  const renderKey = `${contentSig}-${settledWidthPx}`;
 
   useEffect(() => {
     if (!isVisible) return;
@@ -208,7 +239,7 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
     setRenderError(null);
     (async () => {
       try {
-        await renderBasePageToCanvas(sources, page, canvas, Math.round(displayWidthPx * dpr), {
+        await renderBasePageToCanvas(sources, page, canvas, Math.round(settledWidthPx * dpr), {
           isCancelled: () => cancelled,
           onCancelReady: (fn) => {
             cancelTask = fn;
@@ -228,7 +259,25 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
       cancelled = true;
       cancelTask?.();
     };
-  }, [isVisible, renderKey, sources, page, displayWidthPx]);
+  }, [isVisible, renderKey, sources, page, settledWidthPx]);
+
+  useEffect(() => {
+    const container = textLayerRef.current;
+    if (!container) return;
+    if (!isVisible || page.enhancedImageBytes) {
+      container.replaceChildren();
+      return;
+    }
+    const source = sources.get(page.sourceId);
+    let cancelled = false;
+    void renderTextLayerToDiv(source, page, container, settledWidthPx, settledHeightPx, {
+      isCancelled: () => cancelled,
+    }).catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isVisible, renderKey, sources, page, settledWidthPx, settledHeightPx]);
 
   const toNorm = (clientX: number, clientY: number) => {
     const rect = wrapperRef.current!.getBoundingClientRect();
@@ -239,7 +288,10 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget) return;
+    const isPageSurface =
+      e.target === e.currentTarget ||
+      Boolean(textLayerRef.current && textLayerRef.current.contains(e.target as Node));
+    if (!isPageSurface) return;
 
     onSelectAnn(null);
     const pt = toNorm(e.clientX, e.clientY);
@@ -499,11 +551,25 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
-      className={`relative mx-auto bg-white shadow-2xl shadow-black/60 rounded-sm overflow-hidden shrink-0 ${
+      className={`relative mx-auto bg-white shadow-[0_12px_32px_-12px_rgba(12,31,51,0.28)] ring-1 ring-[#cfc4b3] overflow-hidden shrink-0 ${
         isDrawTool ? "cursor-crosshair" : ""
       }`}
     >
       <canvas ref={canvasRef} className="w-full h-full block pointer-events-none" />
+
+      <div
+        ref={textLayerRef}
+        className={`egan-text-layer${activeTool !== "select" ? " is-disabled" : ""}`}
+        style={{
+          width: settledWidthPx,
+          height: settledHeightPx,
+          transform:
+            settledWidthPx > 0 && Math.abs(displayWidthPx - settledWidthPx) > 0.5
+              ? `scale(${displayWidthPx / settledWidthPx})`
+              : undefined,
+          transformOrigin: "0 0",
+        }}
+      />
 
       {/* SVG Layer for Lines & Strikeouts */}
       {(lineAnnotations.length > 0 ||
@@ -512,7 +578,7 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
           width={displayWidthPx}
           height={displayHeightPx}
           viewBox={`0 0 ${displayWidthPx} ${displayHeightPx}`}
-          className="absolute inset-0 pointer-events-none"
+          className="absolute inset-0 pointer-events-none z-10"
         >
           {lineAnnotations.map((ann) => {
             const x1 = ann.x * displayWidthPx;
@@ -529,7 +595,7 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
                     y1={y1}
                     x2={x2}
                     y2={y2}
-                    stroke="#38bdf8"
+                    stroke="#a67c3d"
                     strokeWidth={sw + 6}
                     strokeLinecap="round"
                     strokeOpacity={0.45}
@@ -606,36 +672,50 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
         </svg>
       )}
 
-      {/* Delete button for selected line */}
+      {/* Copy & Delete buttons for selected line / strikeout */}
       {lineAnnotations
         .filter((a) => a.id === selectedAnnId)
         .map((ann) => {
           const midX = ((ann.x + (ann.x2 ?? ann.x)) / 2) * 100;
           const midY = ((ann.y + (ann.y2 ?? ann.y)) / 2) * 100;
           return (
-            <button
-              key={`del-${ann.id}`}
+            <div
+              key={`actions-${ann.id}`}
               style={{ left: `${midX}%`, top: `${midY}%` }}
               onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onDeleteAnnotation(page.id, ann.id);
-              }}
-              className="absolute -translate-x-1/2 -translate-y-1/2 z-20 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow cursor-pointer"
-              title="Remove line"
+              className="absolute -translate-x-1/2 -translate-y-1/2 z-20 flex items-center gap-1"
             >
-              <Trash2 className="w-3 h-3" />
-            </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCopyAnnotation(page.id, ann);
+                }}
+                className="w-5 h-5 rounded-full bg-[#0c1f33] text-[#fffaf3] border border-[#c4a265] flex items-center justify-center shadow cursor-pointer"
+                title="Copy line (⌘C)"
+              >
+                <Copy className="w-2.5 h-2.5" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteAnnotation(page.id, ann.id);
+                }}
+                className="w-5 h-5 rounded-full bg-[#8f3d32] text-[#fffaf3] flex items-center justify-center shadow cursor-pointer"
+                title="Remove line"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
           );
         })}
 
       {renderError && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-100 p-6 text-center">
-          <div className="max-w-sm space-y-1 text-slate-700">
-            <p className="text-xs font-semibold text-rose-700">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#f6f1e8] p-6 text-center">
+          <div className="max-w-sm space-y-1 text-[#1c1915]">
+            <p className="text-xs font-semibold text-[#8f3d32]">
               Could not render Page {pageNumber}
             </p>
-            <p className="text-[11px] text-slate-500 break-words">{renderError}</p>
+            <p className="text-[11px] text-[#6b6459] break-words">{renderError}</p>
           </div>
         </div>
       )}
@@ -700,8 +780,8 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
                 setEditingAnnId(ann.id);
               }
             }}
-            className={`absolute group ${isEditing ? "cursor-text" : "cursor-move"} ${
-              isSel ? "ring-2 ring-sky-500 ring-offset-1" : ""
+            className={`absolute z-10 group ${isEditing ? "cursor-text" : "cursor-move"} ${
+              isSel ? "ring-2 ring-[#a67c3d] ring-offset-1" : ""
             }`}
           >
             {ann.kind === "whiteout" && (
@@ -796,7 +876,7 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
                     fontSize: `${Math.max(11, ((ann.fontSize ?? 12) / 612) * displayWidthPx)}px`,
                     minHeight: "24px",
                   }}
-                  className="w-full h-full bg-white/95 text-slate-950 placeholder:text-slate-400 px-1.5 border border-sky-500 rounded-xs outline-none select-text cursor-text shadow-sm"
+                  className="w-full h-full bg-white/95 text-[#1c1915] placeholder:text-[#6b6459] px-1.5 border border-[#a67c3d] outline-none select-text cursor-text shadow-sm"
                 />
               ) : ann.kind === "initials_box" ? (
                 <div
@@ -846,9 +926,20 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
+                    onCopyAnnotation(page.id, ann);
+                  }}
+                  className="absolute -top-3 right-3 z-20 w-5 h-5 rounded-full bg-[#0c1f33] text-[#fffaf3] border border-[#c4a265] flex items-center justify-center shadow cursor-pointer"
+                  title="Copy markup (⌘C)"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+                <button
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
                     onDeleteAnnotation(page.id, ann.id);
                   }}
-                  className="absolute -top-3 -right-3 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow cursor-pointer"
+                  className="absolute -top-3 -right-3 z-20 w-5 h-5 rounded-full bg-[#8f3d32] text-[#fffaf3] flex items-center justify-center shadow cursor-pointer"
                   title="Remove"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -866,7 +957,7 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
                       });
                     }}
                     title="Drag to resize"
-                    className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-sm bg-sky-500 border border-white shadow cursor-nwse-resize"
+                    className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 bg-[#0c1f33] border border-[#c4a265] shadow cursor-nwse-resize"
                   />
                 )}
               </>
@@ -972,7 +1063,7 @@ const PageCanvasView: React.FC<PageCanvasProps> = ({
         })()}
 
       {/* Subtle page badge */}
-      <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/75 text-[10px] font-medium text-slate-200 pointer-events-none">
+      <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-[#0c1f33]/85 border border-[#c4a265]/40 text-[10px] font-medium text-[#fffaf3] pointer-events-none">
         {pageNumber}
       </div>
     </div>
@@ -989,6 +1080,9 @@ interface ContinuousViewerProps {
   activeTool: ActiveTool;
   activeStamp: SavedStamp | null;
   flattenOnSave: boolean;
+  canUndo?: boolean;
+  undoCount?: number;
+  onUndo?: () => void;
   onSetActiveTool: (tool: ActiveTool) => void;
   onToggleFlattenOnSave: () => void;
   onOpenStampModal: () => void;
@@ -996,15 +1090,25 @@ interface ContinuousViewerProps {
   onAddAnnotation: (pageId: string, ann: PageAnnotation) => void;
   onUpdateAnnotation: (pageId: string, annId: string, patch: Partial<PageAnnotation>) => void;
   onDeleteAnnotation: (pageId: string, annId: string) => void;
+  selectedAnnId: string | null;
+  onSelectAnn: (id: string | null) => void;
+  onCopyAnnotation: (pageId: string, ann: PageAnnotation) => void;
+  onPasteOntoPage: () => void;
   onOpenFile: () => void;
   onOpenCloud: () => void;
   onOpenEmailCloud: () => void;
+  onOpenSecurity?: () => void;
   recentFiles: RecentFileEntry[];
   onOpenRecent: (filePath: string) => void;
   onClearRecents: () => void;
   onDroppedFiles: (files: FileList) => void;
   onDroppedTab?: (tabId: string) => void;
   scrollToPageSignal: { pageNumber: number; seq: number } | null;
+  onZoomChange?: (nextScale: number) => void;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  onFitWidth?: () => void;
+  onEffectiveFitScaleChange?: (fitScale: number) => void;
 }
 
 export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
@@ -1016,6 +1120,9 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
   activeTool,
   activeStamp,
   flattenOnSave,
+  canUndo = false,
+  undoCount = 0,
+  onUndo,
   onSetActiveTool,
   onToggleFlattenOnSave,
   onOpenStampModal,
@@ -1023,25 +1130,149 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  selectedAnnId,
+  onSelectAnn,
+  onCopyAnnotation,
+  onPasteOntoPage,
   onOpenFile,
   onOpenCloud,
   onOpenEmailCloud,
+  onOpenSecurity,
   recentFiles,
   onOpenRecent,
   onClearRecents,
   onDroppedFiles,
   onDroppedTab,
   scrollToPageSignal,
+  onZoomChange,
+  onZoomIn,
+  onZoomOut,
+  onFitWidth,
+  onEffectiveFitScaleChange,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pageElMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const [containerWidth, setContainerWidth] = useState(900);
-  const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [dragKind, setDragKind] = useState<"files" | "tab" | null>(null);
   const [highlightColor, setHighlightColor] = useState("#fde047");
   const [shapeColor, setShapeColor] = useState("#dc2626");
   const [shapeFilled, setShapeFilled] = useState(false);
   const [shapeStrokeWidth, setShapeStrokeWidth] = useState(2.5);
+
+  const firstPage = pages[0];
+  const fitWidthPx = Math.max(360, Math.min(1180, containerWidth - 64));
+  const fitScale = firstPage
+    ? clampZoomScale(fitWidthPx / Math.max(1, getEffectivePageSize(firstPage).widthPt * 1.333))
+    : 1;
+  const effectiveScale = zoomMode === "fit-width" ? fitScale : clampZoomScale(customZoomScale);
+
+  const effectiveScaleRef = useRef(effectiveScale);
+  effectiveScaleRef.current = effectiveScale;
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+  const pendingAnchorRef = useRef<{
+    focalX: number;
+    focalY: number;
+    oldScale: number;
+    newScale: number;
+  } | null>(null);
+  const touchPinchRef = useRef<{ startDist: number; startScale: number } | null>(null);
+
+  useEffect(() => {
+    onEffectiveFitScaleChange?.(fitScale);
+  }, [fitScale, onEffectiveFitScaleChange]);
+
+  useLayoutEffect(() => {
+    const pending = pendingAnchorRef.current;
+    const container = scrollContainerRef.current;
+    if (!pending || !container) return;
+    pendingAnchorRef.current = null;
+    const anchored = computeAnchoredScroll({
+      scrollLeft: container.scrollLeft,
+      scrollTop: container.scrollTop,
+      focalX: pending.focalX,
+      focalY: pending.focalY,
+      oldScale: pending.oldScale,
+      newScale: pending.newScale,
+    });
+    container.scrollLeft = anchored.scrollLeft;
+    container.scrollTop = anchored.scrollTop;
+  }, [effectiveScale]);
+
+  // Trackpad pinch-to-zoom (Ctrl+Wheel on macOS/Windows trackpads & Ctrl/Cmd+Mouse Wheel) + Touchscreen pinch
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || pages.length === 0) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (!onZoomChangeRef.current) return;
+      e.preventDefault();
+      const oldScale = effectiveScaleRef.current;
+      const nextScale = computeWheelZoomScale(oldScale, e.deltaY);
+      if (nextScale === oldScale) return;
+      const rect = container.getBoundingClientRect();
+      pendingAnchorRef.current = {
+        focalX: e.clientX - rect.left,
+        focalY: e.clientY - rect.top,
+        oldScale,
+        newScale: nextScale,
+      };
+      onZoomChangeRef.current(nextScale);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const dx = e.touches[1].clientX - e.touches[0].clientX;
+        const dy = e.touches[1].clientY - e.touches[0].clientY;
+        touchPinchRef.current = {
+          startDist: Math.hypot(dx, dy),
+          startScale: effectiveScaleRef.current,
+        };
+      } else {
+        touchPinchRef.current = null;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const pinch = touchPinchRef.current;
+      if (!pinch || e.touches.length !== 2 || !onZoomChangeRef.current) return;
+      e.preventDefault();
+      const dx = e.touches[1].clientX - e.touches[0].clientX;
+      const dy = e.touches[1].clientY - e.touches[0].clientY;
+      const dist = Math.hypot(dx, dy);
+      const oldScale = effectiveScaleRef.current;
+      const nextScale = computePinchZoomScale(pinch.startScale, pinch.startDist, dist);
+      if (nextScale === oldScale) return;
+      const rect = container.getBoundingClientRect();
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+      pendingAnchorRef.current = {
+        focalX: midX,
+        focalY: midY,
+        oldScale,
+        newScale: nextScale,
+      };
+      onZoomChangeRef.current(nextScale);
+    };
+
+    const onTouchEnd = () => {
+      touchPinchRef.current = null;
+    };
+
+    container.addEventListener("wheel", onWheel, { passive: false });
+    container.addEventListener("touchstart", onTouchStart, { passive: true });
+    container.addEventListener("touchmove", onTouchMove, { passive: false });
+    container.addEventListener("touchend", onTouchEnd, { passive: true });
+    container.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("touchstart", onTouchStart);
+      container.removeEventListener("touchmove", onTouchMove);
+      container.removeEventListener("touchend", onTouchEnd);
+      container.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [pages.length]);
 
   const selectedAnnInfo = React.useMemo(() => {
     if (!selectedAnnId) return null;
@@ -1113,7 +1344,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
           onSetActiveTool("select");
         }
         if (selectedAnnId) {
-          setSelectedAnnId(null);
+          onSelectAnn(null);
         }
         return;
       }
@@ -1123,13 +1354,13 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
         if (owner) {
           e.preventDefault();
           onDeleteAnnotation(owner.id, selectedAnnId);
-          setSelectedAnnId(null);
+          onSelectAnn(null);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedAnnId, pages, onDeleteAnnotation, activeTool, onSetActiveTool]);
+  }, [selectedAnnId, pages, onDeleteAnnotation, onSelectAnn, activeTool, onSetActiveTool]);
 
   const computePageDisplayWidth = (page: PageRef) => {
     const eff = getEffectivePageSize(page);
@@ -1142,7 +1373,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
 
   return (
     <div
-      className="relative flex-1 flex flex-col bg-slate-950 overflow-hidden"
+      className="relative flex-1 flex flex-col bg-[#f6f1e8] overflow-hidden"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes(BROKER_TAB_DRAG_MIME)) {
           e.preventDefault();
@@ -1173,23 +1404,33 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
     >
       {/* Floating Annotate / Markup Bar */}
       {pages.length > 0 && showAnnotateBar && (
-        <div className="shrink-0 bg-slate-900/90 border-b border-slate-800 px-3 py-1.5 space-y-1.5 select-none">
+        <div className="shrink-0 bg-[#fffaf3] border-b border-[#cfc4b3] px-3 py-1.5 space-y-1.5 select-none text-[#1c1915]">
           <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar">
             <button
               onClick={() => onSetActiveTool("select")}
               title="Select / Move / Scroll (Esc)"
-              className={`h-8 px-2.5 flex items-center gap-1.5 rounded-md border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+              className={`h-8 px-2.5 flex items-center gap-1.5 border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTool === "select"
-                  ? "bg-sky-600/25 text-sky-300 border-sky-500/40"
-                  : "bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/70 text-slate-200"
+                  ? "bg-[#c4a265] text-[#0c1f33] border-[#a67c3d] font-semibold"
+                  : "bg-[#f6f1e8] hover:bg-[#ede6d9] border-[#cfc4b3] text-[#1c1915]"
               }`}
             >
               <MousePointer2 className="w-3.5 h-3.5 shrink-0" />
               <span>Select</span>
             </button>
 
+            <button
+              type="button"
+              onClick={onPasteOntoPage}
+              title="Paste text, image, or copied markup onto current page (⌘V)"
+              className="h-8 px-2.5 flex items-center gap-1.5 border bg-[#f6f1e8] hover:bg-[#ede6d9] border-[#cfc4b3] text-[#1c1915] text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 shrink-0 text-[#0c1f33]" />
+              <span>Paste</span>
+            </button>
+
             {/* Draw & Highlight */}
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               {[
                 { id: "highlight", label: "Highlight", icon: Highlighter },
                 { id: "strikethrough", label: "Strike", icon: Strikethrough },
@@ -1206,10 +1447,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                     onClick={() => onSetActiveTool(active ? "select" : (item.id as ActiveTool))}
                     className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                       active
-                        ? item.id === "highlight"
-                          ? "bg-amber-500 text-slate-950"
-                          : "bg-sky-600 text-white"
-                        : "text-slate-200 hover:bg-slate-700/90"
+                        ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                        : "text-[#1c1915] hover:bg-[#ede6d9]"
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1220,14 +1459,14 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
             </div>
 
             {/* Text & Sign */}
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               <button
                 title={activeTool === "text" ? "Click again or press Esc to turn off" : "Insert Text Box"}
                 onClick={() => onSetActiveTool(activeTool === "text" ? "select" : "text")}
                 className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "text"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                    : "text-[#1c1915] hover:bg-[#ede6d9]"
                 }`}
               >
                 <Type className="w-3.5 h-3.5 shrink-0" />
@@ -1239,8 +1478,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 onClick={() => onSetActiveTool(activeTool === "date" ? "select" : "date")}
                 className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "date"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                    : "text-[#1c1915] hover:bg-[#ede6d9]"
                 }`}
               >
                 <Calendar className="w-3.5 h-3.5 shrink-0" />
@@ -1258,8 +1497,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 }
                 className={`h-full px-2.5 flex items-center gap-1 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "initials_box"
-                    ? "bg-emerald-600 text-white"
-                    : "text-emerald-300 hover:bg-slate-700/90"
+                    ? "bg-[#2f5d50] text-[#fffaf3] font-semibold"
+                    : "text-[#2f5d50] hover:bg-[#ede6d9]"
                 }`}
               >
                 <CheckSquare className="w-3.5 h-3.5 shrink-0" />
@@ -1280,8 +1519,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 }}
                 className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "stamp"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                    : "text-[#1c1915] hover:bg-[#ede6d9]"
                 }`}
               >
                 <PenTool className="w-3.5 h-3.5 shrink-0" />
@@ -1293,22 +1532,22 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
               <button
                 onClick={onOpenStampModal}
                 title="Manage Signatures & Stamps"
-                className="h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 text-slate-300 hover:text-white hover:bg-slate-700/90 transition cursor-pointer"
+                className="h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 text-[#6b6459] hover:text-[#1c1915] hover:bg-[#ede6d9] transition cursor-pointer"
               >
-                <Stamp className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <Stamp className="w-3.5 h-3.5 text-[#a67c3d] shrink-0" />
                 <span>Stamps</span>
               </button>
             </div>
 
             {/* Cover & Redact */}
-            <div className="h-8 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70 shrink-0">
+            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               <button
                 title={activeTool === "whiteout" ? "Click again or press Esc to turn off" : "Whiteout Box"}
                 onClick={() => onSetActiveTool(activeTool === "whiteout" ? "select" : "whiteout")}
                 className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "whiteout"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
+                    : "text-[#1c1915] hover:bg-[#ede6d9]"
                 }`}
               >
                 <Eraser className="w-3.5 h-3.5 shrink-0" />
@@ -1324,8 +1563,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 onClick={() => onSetActiveTool(activeTool === "redact" ? "select" : "redact")}
                 className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "redact"
-                    ? "bg-rose-600 text-white"
-                    : "text-slate-200 hover:bg-slate-700/90"
+                    ? "bg-[#8f3d32] text-[#fffaf3] font-semibold"
+                    : "text-[#8f3d32] hover:bg-[#8f3d32]/10"
                 }`}
               >
                 <EyeOff className="w-3.5 h-3.5 shrink-0" />
@@ -1335,23 +1574,41 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
 
             <label
               title="Permanently locks form fields, signatures, and edits into the PDF when saving so nothing can be moved or changed later"
-              className="h-8 px-2.5 flex items-center gap-1.5 rounded-md bg-slate-800/70 border border-slate-700/60 text-xs font-medium leading-none text-slate-300 hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-8 px-2.5 flex items-center gap-1.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs font-medium leading-none text-[#1c1915] hover:bg-[#ede6d9] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <input
                 type="checkbox"
                 checked={flattenOnSave}
                 onChange={onToggleFlattenOnSave}
-                className="rounded border-slate-600 bg-slate-800 text-sky-500"
+                className="border-[#cfc4b3] bg-[#fffaf3] accent-[#2f5d50]"
               />
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <ShieldCheck className="w-3.5 h-3.5 text-[#2f5d50] shrink-0" />
               <span>Lock Edits</span>
             </label>
+
+            {onUndo && (
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={!canUndo}
+                title="Undo last action (⌘Z)"
+                className="undo-prominent-btn h-8 px-2.5 border border-[#a67c3d] flex items-center gap-1.5 text-xs leading-none whitespace-nowrap shrink-0 transition cursor-pointer disabled:pointer-events-none"
+              >
+                <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Undo</span>
+                {undoCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold leading-none bg-[#0c1f33] text-[#fffaf3]">
+                    {undoCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           {/* Contextual Highlight / Shape Controls */}
           {(activeTool === "highlight" || selectedAnnInfo?.ann.kind === "highlight") && (
-            <div className="flex items-center justify-center gap-2 pt-1.5 border-t border-slate-800/80 text-xs text-slate-300">
-              <span className="text-slate-400">Highlight Color:</span>
+            <div className="flex items-center justify-center gap-2 pt-1.5 border-t border-[#cfc4b3] text-xs text-[#1c1915]">
+              <span className="text-[#6b6459]">Highlight Color:</span>
               {HIGHLIGHT_SWATCHES.map((s) => {
                 const current =
                   selectedAnnInfo?.ann.kind === "highlight"
@@ -1371,12 +1628,12 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                     }}
                     style={{ backgroundColor: s.color }}
                     className={`w-5 h-5 rounded-full border-2 cursor-pointer transition ${
-                      current === s.color ? "border-white scale-110" : "border-slate-700"
+                      current === s.color ? "border-[#0c1f33] scale-110" : "border-[#cfc4b3]"
                     }`}
                   />
                 );
               })}
-              <span className="text-slate-500 ml-2">Drag across text or area</span>
+              <span className="text-[#6b6459] ml-2">Drag across text or area</span>
             </div>
           )}
 
@@ -1388,9 +1645,9 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
             selectedAnnInfo?.ann.kind === "strikethrough" ||
             selectedAnnInfo?.ann.kind === "rectangle" ||
             selectedAnnInfo?.ann.kind === "circle") && (
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1.5 border-t border-slate-800/80 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1.5 border-t border-[#cfc4b3] text-xs text-[#1c1915]">
               <div className="flex items-center gap-1.5">
-                <span className="text-slate-400">Color:</span>
+                <span className="text-[#6b6459]">Color:</span>
                 {SHAPE_SWATCHES.map((s) => {
                   const selShape =
                     selectedAnnInfo &&
@@ -1416,7 +1673,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                       }}
                       style={{ backgroundColor: s.color }}
                       className={`w-5 h-5 rounded-full border-2 cursor-pointer transition ${
-                        current === s.color ? "border-white scale-110" : "border-slate-700"
+                        current === s.color ? "border-[#0c1f33] scale-110" : "border-[#cfc4b3]"
                       }`}
                     />
                   );
@@ -1427,7 +1684,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 activeTool === "circle" ||
                 selectedAnnInfo?.ann.kind === "rectangle" ||
                 selectedAnnInfo?.ann.kind === "circle") && (
-                <div className="h-7 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70">
+                <div className="h-7 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3]">
                   {(() => {
                     const selBox =
                       selectedAnnInfo &&
@@ -1448,7 +1705,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                             }
                           }}
                           className={`h-full px-2.5 text-xs font-medium leading-none cursor-pointer transition ${
-                            !isFilled ? "bg-sky-600 text-white" : "text-slate-300 hover:bg-slate-700/90 hover:text-white"
+                            !isFilled ? "bg-[#0c1f33] text-[#fffaf3]" : "text-[#6b6459] hover:bg-[#ede6d9] hover:text-[#1c1915]"
                           }`}
                         >
                           Outline
@@ -1465,7 +1722,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                             }
                           }}
                           className={`h-full px-2.5 text-xs font-medium leading-none cursor-pointer transition ${
-                            isFilled ? "bg-sky-600 text-white" : "text-slate-300 hover:bg-slate-700/90 hover:text-white"
+                            isFilled ? "bg-[#0c1f33] text-[#fffaf3]" : "text-[#6b6459] hover:bg-[#ede6d9] hover:text-[#1c1915]"
                           }`}
                         >
                           Shaded Fill
@@ -1476,7 +1733,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 </div>
               )}
 
-              <div className="h-7 flex items-center rounded-md bg-slate-800/90 border border-slate-700/70 overflow-hidden divide-x divide-slate-700/70">
+              <div className="h-7 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3]">
                 {STROKE_OPTIONS.map((opt) => {
                   const selShape =
                     selectedAnnInfo &&
@@ -1502,8 +1759,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                       }}
                       className={`h-full px-2.5 text-xs font-medium leading-none cursor-pointer transition ${
                         currentW === opt.value
-                          ? "bg-sky-600 text-white"
-                          : "text-slate-300 hover:bg-slate-700/90 hover:text-white"
+                          ? "bg-[#0c1f33] text-[#fffaf3]"
+                          : "text-[#6b6459] hover:bg-[#ede6d9] hover:text-[#1c1915]"
                       }`}
                     >
                       {opt.label}
@@ -1512,7 +1769,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 })}
               </div>
 
-              <span className="text-slate-500">Hold Shift for straight / square</span>
+              <span className="text-[#6b6459]">Hold Shift for straight / square</span>
             </div>
           )}
         </div>
@@ -1525,45 +1782,57 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
       >
         {pages.length === 0 ? (
           <div className="min-h-full flex flex-col items-center justify-center gap-4 py-4">
-            <div className="max-w-lg w-full rounded-3xl border-2 border-dashed border-slate-800 bg-slate-900/40 p-10 text-center space-y-5">
-              <div className="w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mx-auto">
-                <FilePlus2 className="w-7 h-7 text-sky-400" />
+            <div className="max-w-lg w-full border-2 border-dashed border-[#cfc4b3] bg-[#fffaf3] p-10 text-center space-y-5 shadow-[0_12px_32px_-16px_rgba(12,31,51,0.18)]">
+              <div className="w-14 h-14 bg-[#0c1f33] border border-[#c4a265] flex items-center justify-center mx-auto">
+                <FilePlus2 className="w-7 h-7 text-[#c4a265]" />
               </div>
               <div className="space-y-1.5">
-                <h1 className="text-xl font-semibold text-slate-100">
-                  Broker PDF — Real Estate Offer &amp; Closing Desk
+                <h1 className="font-egan-display text-2xl font-bold text-[#0c1f33]">
+                  Broker PDF &mdash; Offer &amp; Closing Desk
                 </h1>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Drop purchase offers, addenda, Word docs (.docx, .doc), iPhone photos (.heic), or scans — strike through prices, drop margin initials, sync across Mac/Windows/iPhone, and send for E-Sign.
+                <p className="text-xs text-[#6b6459] leading-relaxed">
+                  Drop purchase offers, addenda, Word docs (.docx, .doc), iPhone photos (.heic), or scans &mdash; strike through prices, drop margin initials, sync across Mac/Windows/iPhone, and send for E-Sign.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <button
                   onClick={onOpenFile}
-                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-2 shadow-lg shadow-sky-900/30 cursor-pointer"
+                  className="px-4 py-2.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] text-[#fffaf3] text-xs font-semibold flex items-center gap-2 cursor-pointer"
                 >
-                  <FolderOpen className="w-4 h-4" />
+                  <FolderOpen className="w-4 h-4 text-[#c4a265]" />
                   <span>Open File…</span>
                 </button>
                 <button
                   onClick={onOpenCloud}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                  className="px-4 py-2.5 bg-[#2f5d50] hover:bg-[#244a3f] border border-[#1f4137] text-[#fffaf3] text-xs font-semibold flex items-center gap-2 cursor-pointer"
                 >
-                  <Cloud className="w-4 h-4 text-emerald-400" />
+                  <Cloud className="w-4 h-4 text-[#c4a265]" />
                   <span>Deal Folders &amp; Disclosures</span>
                 </button>
                 <button
                   onClick={onOpenEmailCloud}
-                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                  className="px-4 py-2.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-xs font-semibold flex items-center gap-2 cursor-pointer"
                 >
-                  <Inbox className="w-4 h-4 text-sky-400" />
+                  <Inbox className="w-4 h-4 text-[#0c1f33]" />
                   <span>Gmail &amp; Outlook</span>
                 </button>
               </div>
+              {onOpenSecurity && (
+                <div className="pt-1 border-t border-[#e5dac8] flex justify-center">
+                  <button
+                    type="button"
+                    onClick={onOpenSecurity}
+                    className="text-[11px] font-medium text-[#2f5d50] hover:text-[#0c1f33] flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Security &amp; ESIGN Compliance Overview</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {recentFiles.length > 0 && (
-              <div className="max-w-lg w-full rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-lg shadow-black/25">
+              <div className="max-w-lg w-full border border-[#cfc4b3] bg-[#fffaf3] overflow-hidden shadow-md">
                 <RecentFilesList
                   entries={recentFiles}
                   onSelect={onOpenRecent}
@@ -1588,10 +1857,11 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
               shapeFilled={shapeFilled}
               shapeStrokeWidth={shapeStrokeWidth}
               selectedAnnId={selectedAnnId}
-              onSelectAnn={setSelectedAnnId}
+              onSelectAnn={onSelectAnn}
               onAddAnnotation={onAddAnnotation}
               onUpdateAnnotation={onUpdateAnnotation}
               onDeleteAnnotation={onDeleteAnnotation}
+              onCopyAnnotation={onCopyAnnotation}
               onOpenStampModal={onOpenStampModal}
               registerPageEl={registerPageEl}
             />
@@ -1599,11 +1869,45 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
         )}
       </div>
 
+      {/* Floating Magnifying-Glass Zoom Controls */}
+      {pages.length > 0 && onZoomIn && onZoomOut && onFitWidth && (
+        <div className="absolute bottom-4 right-5 z-20 h-9 flex items-center bg-[#0c1f33] border-2 border-[#c4a265] shadow-xl text-[#fffaf3] divide-x divide-[#c4a265]/35 select-none">
+          <button
+            type="button"
+            onClick={onZoomOut}
+            title="Zoom Out (⌘− or Pinch)"
+            aria-label="Zoom Out"
+            className="h-full px-2.5 flex items-center justify-center hover:bg-[#16304a] text-[#c4a265] hover:text-[#fffaf3] cursor-pointer transition"
+          >
+            <ZoomOut className="w-4 h-4 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={onFitWidth}
+            title="Reset to Fit Width (⌘9)"
+            className="h-full px-2.5 text-xs font-semibold tracking-wide hover:bg-[#16304a] text-[#fffaf3] whitespace-nowrap cursor-pointer transition"
+          >
+            {zoomMode === "fit-width"
+              ? `Fit · ${Math.round(effectiveScale * 100)}%`
+              : `${Math.round(effectiveScale * 100)}%`}
+          </button>
+          <button
+            type="button"
+            onClick={onZoomIn}
+            title="Zoom In (⌘+ or Pinch)"
+            aria-label="Zoom In"
+            className="h-full px-2.5 flex items-center justify-center hover:bg-[#16304a] text-[#c4a265] hover:text-[#fffaf3] cursor-pointer transition"
+          >
+            <ZoomIn className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      )}
+
       {/* Drag-over Visual Overlay */}
       {dragKind && (
-        <div className="absolute inset-0 z-40 bg-sky-950/75 backdrop-blur-xs border-4 border-dashed border-sky-400 flex items-center justify-center pointer-events-none">
-          <div className="bg-slate-900 border border-sky-500/50 rounded-2xl px-6 py-4 text-center shadow-2xl">
-            <p className="text-sm font-semibold text-sky-300">
+        <div className="absolute inset-0 z-40 bg-[#0c1f33]/75 backdrop-blur-xs border-4 border-dashed border-[#c4a265] flex items-center justify-center pointer-events-none">
+          <div className="bg-[#fffaf3] border border-[#c4a265] px-6 py-4 text-center shadow-2xl">
+            <p className="font-egan-display text-sm font-semibold text-[#0c1f33]">
               {dragKind === "tab"
                 ? "Drop tab here to combine, insert, or replace pages"
                 : "Drop PDF, Word doc, or photo to open or add pages"}

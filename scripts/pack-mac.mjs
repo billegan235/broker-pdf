@@ -1,0 +1,42 @@
+import { execFileSync, spawnSync } from "node:child_process";
+
+const candidates = process.env.CSC_NAME?.trim()
+  ? [process.env.CSC_NAME.trim()]
+  : ["Broker PDF Local Signing", "Egan PDF Local Signing"];
+let resolvedIdentity = null;
+
+if (process.platform === "darwin") {
+  try {
+    const output = execFileSync("security", ["find-identity", "-v", "-p", "codesigning"], {
+      encoding: "utf8",
+    });
+    for (const name of candidates) {
+      if (output.includes(`"${name}"`)) {
+        resolvedIdentity = name;
+        break;
+      }
+    }
+  } catch {
+    // Fall back to ad-hoc signing configured in electron-builder.yml
+  }
+}
+
+const args = ["electron-builder", "--mac", "--dir"];
+if (resolvedIdentity) {
+  console.log(`[pack:mac] Using local Code Signing certificate: "${resolvedIdentity}"`);
+  args.push(`-c.mac.identity=${resolvedIdentity}`);
+  if (!resolvedIdentity.startsWith("Developer ID Application")) {
+    args.push("-c.mac.timestamp=none");
+  }
+} else {
+  console.log(
+    `[pack:mac] Certificate "${candidates.join('" or "')}" not found in Keychain; using ad-hoc signing ("-").`
+  );
+}
+
+const result = spawnSync("npx", args, {
+  stdio: "inherit",
+  shell: process.platform === "win32",
+});
+
+process.exit(result.status ?? 1);

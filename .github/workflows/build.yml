@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      include_mac:
+        description: "Also run hosted macOS build job (enable once GitHub macOS runners stabilize)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -38,8 +43,8 @@ jobs:
 
   build-mac:
     needs: [prepare-release]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.include_mac == true
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,11 +55,52 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: npm run publish:mac
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          for attempt in 1 2; do
+            rm -rf release
+            if (
+              if [ -n "$CSC_LINK" ]; then
+                sed -i '' '/^  identity: "-"$/d' electron-builder.yml
+                npm run build && npx electron-builder --mac --arm64 --publish always
+              else
+                npm run publish:mac
+              fi
+            ) 2>&1 | tee /tmp/mac-build.log; then
+              exit 0
+            fi
+            echo "Mac packaging attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::$(tail -n 12 /tmp/mac-build.log | tr '\n' ' ')"
+          exit 1
       - if: "!startsWith(github.ref, 'refs/tags/v')"
-        run: npm run dist:mac
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          for attempt in 1 2; do
+            rm -rf release
+            if (
+              if [ -n "$CSC_LINK" ]; then
+                sed -i '' '/^  identity: "-"$/d' electron-builder.yml
+                npm run build && npx electron-builder --mac dmg --arm64 --publish never
+              else
+                npm run dist:mac
+              fi
+            ) 2>&1 | tee /tmp/mac-build.log; then
+              exit 0
+            fi
+            echo "Mac packaging attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::$(tail -n 12 /tmp/mac-build.log | tr '\n' ' ')"
+          exit 1
       - name: Verify macOS bundle signature
         run: codesign --verify --deep --strict --verbose=2 "release/mac-arm64/Broker PDF.app"
       - uses: actions/upload-artifact@v4

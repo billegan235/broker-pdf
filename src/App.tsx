@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   AiActionCall,
   AiAuditResult,
@@ -12,6 +13,8 @@ import type {
   OutlookAttachmentItem,
   OutlookStatus,
   PageSourceFileResult,
+  PrintDuplexMode,
+  PrintWindowOptions,
   RecentFileEntry,
   SavedStamp,
   UpdateStatus,
@@ -25,6 +28,7 @@ import { ContinuousViewer } from "./components/ContinuousViewer";
 import { EmailCloudDrawer } from "./components/EmailCloudDrawer";
 import { EmailDraftModal, type EmailDraftInitialValues } from "./components/EmailDraftModal";
 import { PageGridView } from "./components/PageGridView";
+import { PrintModal } from "./components/PrintModal";
 import { ScanCleanupModal } from "./components/ScanCleanupModal";
 import { SecurityComplianceModal } from "./components/SecurityComplianceModal";
 import { SideBySideModal } from "./components/SideBySideModal";
@@ -33,8 +37,18 @@ import { StampModal } from "./components/StampModal";
 import { TabBar } from "./components/TabBar";
 import { ThumbnailRail } from "./components/ThumbnailRail";
 import { TopBar } from "./components/TopBar";
+import {
+  cloneAnnotationForPaste,
+  getClipboardFingerprint,
+  resolveExternalClipboardAction,
+  shouldPasteInternalAnnotation,
+  type ClipboardSnapshotPayload,
+  type CopiedAnnotationEntry,
+} from "./lib/clipboardHelper";
 import { LiveAudioEngine } from "./lib/liveAudioEngine";
+import { formatPrintJobTitle } from "./lib/printHelper";
 import { DEFAULT_BROKER_SNIPPETS, type BrokerSnippet } from "./lib/snippets";
+import { clampZoomScale, computeStepZoomScale } from "./lib/zoomMath";
 import {
   cloneTabPagesForInsert,
   closeTabAt,
@@ -60,8 +74,11 @@ import {
 } from "./lib/pdfEngine";
 import {
   clearPdfRenderCache,
+  extractDocumentTextForAi,
   loadPdfPagesFallback,
   rasterizePageForRedactionOrExport,
+  renderPagesForPrint,
+  type RenderedPrintPage,
 } from "./lib/pdfRender";
 import type {
   ActiveTool,
@@ -165,7 +182,7 @@ export function App() {
     configured: false,
     settings: { searchFolders: [], enableWebSearch: false, voiceName: "Aoede" },
     model: "gemini-4-hydrogen",
-    liveModel: "gemini-3.8-live",
+    liveModel: "gemini-4-live",
   });
   const [showAiBar, setShowAiBar] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
@@ -182,6 +199,24 @@ export function App() {
   const liveAudioRef = useRef<LiveAudioEngine | null>(null);
   const liveStatusRef = useRef(liveStatus);
   liveStatusRef.current = liveStatus;
+  const liveTogglingRef = useRef(false);
+
+  // Print state
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [printBusyLabel, setPrintBusyLabel] = useState("");
+  const [printError, setPrintError] = useState<string | null>(null);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [printJob, setPrintJob] = useState<{
+    title: string;
+    pages: RenderedPrintPage[];
+    options?: PrintWindowOptions;
+  } | null>(null);
+  const printingRef = useRef(false);
+
+  // Track effective fit-width scale reported by ContinuousViewer
+  const [effectiveFitScale, setEffectiveFitScale] = useState(1);
+  const effectiveFitScaleRef = useRef(1);
+  effectiveFitScaleRef.current = effectiveFitScale;
 
   // Toast feedback
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -221,6 +256,45 @@ export function App() {
       ? `${activeTab.isDirty ? "• " : ""}${activeTab.documentName} — Broker PDF`
       : "Broker PDF";
   }, [activeTab]);
+
+  const handleFitWidth = useCallback(() => {
+    updateActiveTab((tab) => ({ ...tab, zoomMode: "fit-width", customZoomScale: 1 }));
+  }, [updateActiveTab]);
+
+  const handleZoomIn = useCallback(() => {
+    updateActiveTab((tab) => {
+      const baseScale =
+        tab.zoomMode === "custom" ? tab.customZoomScale : effectiveFitScaleRef.current;
+      return {
+        ...tab,
+        zoomMode: "custom",
+        customZoomScale: computeStepZoomScale(baseScale, "in"),
+      };
+    });
+  }, [updateActiveTab]);
+
+  const handleZoomOut = useCallback(() => {
+    updateActiveTab((tab) => {
+      const baseScale =
+        tab.zoomMode === "custom" ? tab.customZoomScale : effectiveFitScaleRef.current;
+      return {
+        ...tab,
+        zoomMode: "custom",
+        customZoomScale: computeStepZoomScale(baseScale, "out"),
+      };
+    });
+  }, [updateActiveTab]);
+
+  const handleSetCustomZoom = useCallback(
+    (nextScale: number) => {
+      updateActiveTab((tab) => ({
+        ...tab,
+        zoomMode: "custom",
+        customZoomScale: clampZoomScale(nextScale),
+      }));
+    },
+    [updateActiveTab]
+  );
 
   // Push snapshot before mutating pages/cuts on the active tab
   const commitSnapshot = useCallback(
@@ -611,7 +685,7 @@ export function App() {
   );
 
   const executeAiAction = useCallback(
-    async (action: AiActionCall): Promise<{ ok: boolean; summary: string }> => {
+    async (action: AiActionCall): Promise<{ ok: boolean; summary: string; detail?: string }> => {
       const tab = activeTabIdRef.current
         ? tabsRef.current.find((t) => t.id === activeTabIdRef.current)
         : null;
@@ -719,6 +793,42 @@ export function App() {
           const openGrid = Boolean(action.args.open ?? true);
           setShowPageGrid(openGrid);
           return { ok: true, summary: openGrid ? "Opened Page Grid view" : "Returned to Reader view" };
+        }
+        case "read_document": {
+          if (!tab || tab.pages.length === 0) {
+            return { ok: false, summary: "No PDF is open." };
+          }
+          if (!window.brokerPdf?.ai?.analyzeDocument) {
+            return { ok: false, summary: "Document reading bridge is unavailable." };
+          }
+          const question = String(
+            action.args.question || "Read and answer the user's question about this document."
+          ).trim();
+          const { ids, validNums } = pickPageIdsFromNums(action.args.pageNumbers);
+          const pagesToRead = ids.size > 0 ? tab.pages.filter((p) => ids.has(p.id)) : tab.pages;
+          const bytes = await buildPdfBytes(tab.sources, pagesToRead, {
+            flatten: false,
+            rasterizeRedactedPage: (p) => rasterizePageForRedactionOrExport(tab.sources, p, 2.0),
+          });
+          const res = await window.brokerPdf.ai.analyzeDocument({
+            bytes,
+            documentName: tab.documentName,
+            totalPages: tab.pages.length,
+            currentPage: tab.currentPage,
+            question,
+            ...(validNums.length > 0 ? { pageNumbers: validNums } : {}),
+          });
+          if (!res.ok || !res.answer) {
+            return { ok: false, summary: res.error || "Could not read document." };
+          }
+          return {
+            ok: true,
+            summary:
+              validNums.length > 0
+                ? `Read Page ${validNums.join(", ")} of ${tab.documentName}`
+                : `Read ${tab.documentName}`,
+            detail: res.answer,
+          };
         }
         case "run_signature_audit": {
           const thorough = Boolean(action.args.thorough);
@@ -939,26 +1049,62 @@ export function App() {
 
   const handleToggleLiveVoice = useCallback(async () => {
     if (!window.brokerPdf?.ai) return;
-    if (liveStatusRef.current === "connecting" || liveStatusRef.current === "connected") {
-      await stopLiveVoice();
-      return;
-    }
-    if (!aiStatus.configured) {
-      setShowAiBar(true);
-      setShowAiSettingsModal(true);
-      notify("Paste your Gemini API key in AI Settings to use Live Voice.", true);
-      return;
-    }
-
-    setShowAiBar(true);
-    setLiveStatus("connecting");
-    setLiveInputCaption("");
-    setLiveOutputCaption("");
-
+    if (liveTogglingRef.current) return;
+    liveTogglingRef.current = true;
     try {
+      if (liveStatusRef.current === "connecting" || liveStatusRef.current === "connected") {
+        await stopLiveVoice();
+        return;
+      }
+      if (!aiStatus.configured) {
+        setShowAiBar(true);
+        setShowAiSettingsModal(true);
+        notify("Paste your Gemini API key in AI Settings to use Live Voice.", true);
+        return;
+      }
+
+      if (window.brokerPdf.ai.checkMicPermission) {
+        const micPerm = await window.brokerPdf.ai.checkMicPermission();
+        if (!micPerm.ok) {
+          setShowAiBar(true);
+          notify(
+            micPerm.error ||
+              "Microphone permission is required for Live Voice. Enable it in System Settings.",
+            true
+          );
+          return;
+        }
+      }
+
+      setShowAiBar(true);
+      setLiveStatus("connecting");
+      setLiveInputCaption("");
+      setLiveOutputCaption("");
+
       const engine = new LiveAudioEngine();
       liveAudioRef.current = engine;
       const docContext = buildAiDocumentContext();
+      const activeTabNow = activeTabIdRef.current
+        ? tabsRef.current.find((t) => t.id === activeTabIdRef.current)
+        : null;
+      if (activeTabNow && activeTabNow.pages.length > 0) {
+        try {
+          const preview = await Promise.race([
+            extractDocumentTextForAi(
+              activeTabNow.sources,
+              activeTabNow.pages,
+              activeTabNow.currentPage,
+              12_000
+            ),
+            new Promise<string>((resolve) => window.setTimeout(() => resolve(""), 2500)),
+          ]);
+          if (preview) {
+            docContext.documentTextPreview = preview;
+          }
+        } catch {
+          // Non-fatal; Live Voice still has read_document for full PDF reading
+        }
+      }
       const startRes = await window.brokerPdf.ai.liveStart(docContext);
       if (!startRes.ok) {
         await stopLiveVoice();
@@ -977,6 +1123,8 @@ export function App() {
         err instanceof Error ? `Mic unavailable: ${err.message}` : "Could not access microphone.",
         true
       );
+    } finally {
+      liveTogglingRef.current = false;
     }
   }, [aiStatus.configured, buildAiDocumentContext, notify, stopLiveVoice]);
 
@@ -1059,7 +1207,11 @@ export function App() {
                 responses.push({
                   id: call.id,
                   name: call.name,
-                  response: { ok: outcome.ok, summary: outcome.summary },
+                  response: {
+                    ok: outcome.ok,
+                    summary: outcome.summary,
+                    ...(outcome.detail ? { answer: outcome.detail } : {}),
+                  },
                 });
               }
               if (badges.length > 0) {
@@ -1183,6 +1335,214 @@ export function App() {
     setEmailDraftInitial(null);
     setShowEmailDraftModal(true);
   }, []);
+
+  const handlePrint = useCallback(() => {
+    const tab = activeTabIdRef.current
+      ? tabsRef.current.find((t) => t.id === activeTabIdRef.current)
+      : null;
+    if (!tab || tab.pages.length === 0) {
+      notify("Open a PDF first to print.", true);
+      return;
+    }
+    setPrintError(null);
+    setPrintBusyLabel("");
+    setShowPrintModal(true);
+  }, [notify]);
+
+  const handleExecutePrint = useCallback(
+    async (opts: {
+      pageNumbers: number[];
+      printerName: string;
+      copies: number;
+      color: boolean;
+      duplex: PrintDuplexMode;
+    }) => {
+      const tab = activeTabIdRef.current
+        ? tabsRef.current.find((t) => t.id === activeTabIdRef.current)
+        : null;
+      if (!tab || tab.pages.length === 0) {
+        setShowPrintModal(false);
+        return;
+      }
+      const chosenPages = opts.pageNumbers
+        .map((n) => tab.pages[n - 1])
+        .filter((p): p is PageRef => Boolean(p));
+      if (chosenPages.length === 0) {
+        setPrintError("Select at least one page to print.");
+        return;
+      }
+      if (printingRef.current) return;
+      printingRef.current = true;
+      setIsPrinting(true);
+      setPrintError(null);
+      setPrintBusyLabel("Preparing pages…");
+
+      try {
+        const bytes = await buildPdfBytes(tab.sources, chosenPages, {
+          flatten: true,
+          rasterizeRedactedPage: (p) => rasterizePageForRedactionOrExport(tab.sources, p, 2.0),
+        });
+
+        if (window.brokerPdf?.printPdfDirect) {
+          setPrintBusyLabel("Sending to printer…");
+          const res = await window.brokerPdf.printPdfDirect({
+            bytes,
+            filename: tab.documentName,
+            printerName: opts.printerName,
+            copies: opts.copies,
+            color: opts.color,
+            duplex: opts.duplex,
+          });
+          if (res.ok) {
+            printingRef.current = false;
+            setIsPrinting(false);
+            setPrintBusyLabel("");
+            setShowPrintModal(false);
+            notify(
+              `${res.message || "Sent to printer"} (${chosenPages.length} page${
+                chosenPages.length === 1 ? "" : "s"
+              })`
+            );
+            return;
+          }
+          if (!res.fallbackToWindowPrint) {
+            printingRef.current = false;
+            setIsPrinting(false);
+            setPrintBusyLabel("");
+            setPrintError(res.error || "Could not print document.");
+            return;
+          }
+        }
+
+        setPrintBusyLabel(`Rendering ${chosenPages.length} page(s)…`);
+        const rendered = await renderPagesForPrint(tab.sources, chosenPages);
+        setShowPrintModal(false);
+        setPrintBusyLabel("");
+        setPrintJob({
+          title: formatPrintJobTitle(tab.documentName),
+          pages: rendered,
+          options: {
+            silent: Boolean(opts.printerName),
+            deviceName: opts.printerName || undefined,
+            copies: opts.copies,
+            color: opts.color,
+            duplex: opts.duplex,
+          },
+        });
+      } catch (err) {
+        printingRef.current = false;
+        setIsPrinting(false);
+        setPrintBusyLabel("");
+        setPrintError(err instanceof Error ? err.message : "Could not print document.");
+      }
+    },
+    [notify]
+  );
+
+  const handleOpenInSystemPrint = useCallback(
+    async (pageNumbers: number[]) => {
+      const tab = activeTabIdRef.current
+        ? tabsRef.current.find((t) => t.id === activeTabIdRef.current)
+        : null;
+      if (!tab || tab.pages.length === 0) return;
+      const chosenPages = pageNumbers
+        .map((n) => tab.pages[n - 1])
+        .filter((p): p is PageRef => Boolean(p));
+      if (chosenPages.length === 0) {
+        setPrintError("Select at least one page.");
+        return;
+      }
+      if (printingRef.current) return;
+      printingRef.current = true;
+      setIsPrinting(true);
+      setPrintError(null);
+      setPrintBusyLabel("Opening in viewer…");
+
+      try {
+        const bytes = await buildPdfBytes(tab.sources, chosenPages, {
+          flatten: true,
+          rasterizeRedactedPage: (p) => rasterizePageForRedactionOrExport(tab.sources, p, 2.0),
+        });
+        if (window.brokerPdf?.printPdfDirect) {
+          const res = await window.brokerPdf.printPdfDirect({
+            bytes,
+            filename: tab.documentName,
+            openInSystemViewer: true,
+          });
+          if (res.ok) {
+            setShowPrintModal(false);
+            notify(res.message || "Opened selected pages for printing.");
+          } else {
+            setPrintError(res.error || "Could not open viewer.");
+          }
+        }
+      } catch (err) {
+        setPrintError(err instanceof Error ? err.message : "Could not prepare PDF.");
+      } finally {
+        printingRef.current = false;
+        setIsPrinting(false);
+        setPrintBusyLabel("");
+      }
+    },
+    [notify]
+  );
+
+  useEffect(() => {
+    if (!printJob) return;
+    let cancelled = false;
+    const prevTitle = document.title;
+
+    void (async () => {
+      try {
+        await new Promise<void>((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r()))
+        );
+        const imgs = Array.from(
+          document.querySelectorAll<HTMLImageElement>(".egan-print-sheet img")
+        );
+        await Promise.all(
+          imgs.map(async (img) => {
+            if (typeof img.decode === "function") {
+              await img.decode().catch(() => {});
+            } else if (!img.complete) {
+              await new Promise<void>((res) => {
+                img.onload = () => res();
+                img.onerror = () => res();
+              });
+            }
+          })
+        );
+        if (cancelled) return;
+        document.title = printJob.title;
+        if (window.brokerPdf?.printWindow) {
+          const res = await window.brokerPdf.printWindow(printJob.options);
+          if (!res.ok && res.error) {
+            notify(res.error, true);
+          }
+        } else {
+          window.print();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : "Print failed.", true);
+        }
+      } finally {
+        document.title = prevTitle;
+        for (const p of printJob.pages) {
+          URL.revokeObjectURL(p.url);
+        }
+        if (!cancelled) {
+          setPrintJob(null);
+          setIsPrinting(false);
+          printingRef.current = false;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [printJob, notify]);
 
   const handlePushToCloud = useCallback(
     async (customBytes?: Uint8Array) => {
@@ -1531,6 +1891,208 @@ export function App() {
     }
   }, [selectedPageIds, pages, sources, flattenOnSave, documentName, notify]);
 
+  // Annotation & Smart Copy/Paste mutations (declared before onMenuCommand)
+  const handleAddAnnotation = useCallback(
+    (pageId: string, ann: PageAnnotation) => {
+      const nextPages = pages.map((p) =>
+        p.id === pageId ? { ...p, annotations: [...p.annotations, ann] } : p
+      );
+      commitSnapshot(nextPages);
+    },
+    [pages, commitSnapshot]
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    (pageId: string, annId: string, patch: Partial<PageAnnotation>) => {
+      // Live update without flooding undo stack for every drag pixel
+      updateActiveTab((tab) => ({
+        ...tab,
+        pages: tab.pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                annotations: p.annotations.map((a) => (a.id === annId ? { ...a, ...patch } : a)),
+              }
+            : p
+        ),
+        isDirty: true,
+      }));
+    },
+    [updateActiveTab]
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    (pageId: string, annId: string) => {
+      const nextPages = pages.map((p) =>
+        p.id === pageId
+          ? { ...p, annotations: p.annotations.filter((a) => a.id !== annId) }
+          : p
+      );
+      commitSnapshot(nextPages);
+    },
+    [pages, commitSnapshot]
+  );
+
+  const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+  const copiedAnnotationRef = useRef<CopiedAnnotationEntry | null>(null);
+
+  useEffect(() => {
+    setSelectedAnnId(null);
+  }, [activeTabId]);
+
+  const readOsClipboardPayload = useCallback(async (): Promise<ClipboardSnapshotPayload> => {
+    try {
+      if (window.brokerPdf?.readClipboardPayload) {
+        return await window.brokerPdf.readClipboardPayload();
+      }
+      if (navigator.clipboard?.readText) {
+        const text = await navigator.clipboard.readText();
+        return { text };
+      }
+    } catch {
+      // Clipboard read may fail in restricted contexts
+    }
+    return { text: "" };
+  }, []);
+
+  const handleCopyAnnotation = useCallback(
+    async (pageId: string, ann: PageAnnotation) => {
+      const osPayload = await readOsClipboardPayload();
+      let osFingerprintAtCopy = getClipboardFingerprint(osPayload);
+
+      if (ann.text && ann.text.trim().length > 0) {
+        try {
+          if (window.brokerPdf?.writeClipboardText) {
+            await window.brokerPdf.writeClipboardText(ann.text);
+          } else if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(ann.text);
+          }
+          osFingerprintAtCopy = getClipboardFingerprint({ text: ann.text });
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      copiedAnnotationRef.current = {
+        annotation: { ...ann },
+        sourcePageId: pageId,
+        osFingerprintAtCopy,
+      };
+      const label =
+        ann.kind === "signature"
+          ? "signature"
+          : ann.kind === "text"
+            ? "text box"
+            : ann.kind;
+      notify(`Copied ${label} — press ⌘V to paste onto any page.`);
+    },
+    [readOsClipboardPayload, notify]
+  );
+
+  const handleCopySmart = useCallback(async () => {
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      (activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT" ||
+        activeEl.isContentEditable)
+    ) {
+      return;
+    }
+
+    const selText = window.getSelection()?.toString() ?? "";
+    if (selText.trim().length > 0) {
+      try {
+        if (window.brokerPdf?.writeClipboardText) {
+          await window.brokerPdf.writeClipboardText(selText);
+        } else if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(selText);
+        }
+      } catch {
+        // Electron copy also writes selection cleanly
+      }
+      copiedAnnotationRef.current = null;
+      notify(`Copied selected text (${selText.trim().length} chars) — press ⌘V to paste.`);
+      return;
+    }
+
+    if (selectedAnnId) {
+      for (const p of pages) {
+        const match = p.annotations.find((a) => a.id === selectedAnnId);
+        if (match) {
+          await handleCopyAnnotation(p.id, match);
+          return;
+        }
+      }
+    }
+  }, [selectedAnnId, pages, handleCopyAnnotation, notify]);
+
+  const handlePasteSmart = useCallback(
+    async (forceOntoPage = false) => {
+      const activeEl = document.activeElement;
+      const isEditable =
+        activeEl instanceof HTMLElement &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "SELECT" ||
+          activeEl.isContentEditable);
+
+      if (!forceOntoPage && isEditable) {
+        await window.brokerPdf?.pasteNative?.();
+        return;
+      }
+
+      if (pages.length === 0) {
+        notify("Open a PDF first before pasting onto a page.", true);
+        return;
+      }
+
+      const targetIdx = Math.max(0, Math.min(currentPage - 1, pages.length - 1));
+      const targetPage = pages[targetIdx];
+      if (!targetPage) return;
+
+      const osPayload = await readOsClipboardPayload();
+
+      if (shouldPasteInternalAnnotation(copiedAnnotationRef.current, osPayload)) {
+        const entry = copiedAnnotationRef.current!;
+        const samePage = entry.sourcePageId === targetPage.id;
+        const pasted = cloneAnnotationForPaste(entry.annotation, samePage);
+        copiedAnnotationRef.current = {
+          ...entry,
+          annotation: pasted,
+          sourcePageId: targetPage.id,
+        };
+        handleAddAnnotation(targetPage.id, pasted);
+        setSelectedAnnId(pasted.id);
+        setActiveTool("select");
+        notify(`Pasted ${pasted.kind} onto page ${targetIdx + 1} (⌘Z to undo)`);
+        return;
+      }
+
+      copiedAnnotationRef.current = null;
+      const pageRatio =
+        targetPage.rotationDelta % 180 === 90
+          ? { w: targetPage.heightPt, h: targetPage.widthPt }
+          : { w: targetPage.widthPt, h: targetPage.heightPt };
+      const external = resolveExternalClipboardAction(osPayload, pageRatio.w, pageRatio.h);
+      if (!external) {
+        notify("Clipboard is empty — copy text, an image, or a markup first.", true);
+        return;
+      }
+
+      handleAddAnnotation(targetPage.id, external.annotation);
+      setSelectedAnnId(external.annotation.id);
+      setActiveTool("select");
+      notify(
+        external.kind === "text"
+          ? `Pasted text box onto page ${targetIdx + 1} (⌘Z to undo)`
+          : `Pasted image onto page ${targetIdx + 1} (⌘Z to undo)`
+      );
+    },
+    [pages, currentPage, readOsClipboardPayload, handleAddAnnotation, notify]
+  );
+
   // Menu commands from Electron native menu
   useEffect(() => {
     if (!window.brokerPdf) return;
@@ -1564,6 +2126,9 @@ export function App() {
         case "save-as":
           handleSaveAs();
           break;
+        case "print":
+          handlePrint();
+          break;
         case "push-cloud-sync":
           void handlePushToCloud();
           break;
@@ -1591,21 +2156,22 @@ export function App() {
           handleRedo();
           break;
         case "fit-width":
-          updateActiveTab((tab) => ({ ...tab, zoomMode: "fit-width", customZoomScale: 1 }));
+          handleFitWidth();
           break;
         case "zoom-in":
-          updateActiveTab((tab) => ({
-            ...tab,
-            zoomMode: "custom",
-            customZoomScale: Math.min(3, Number((tab.customZoomScale + 0.15).toFixed(2))),
-          }));
+          handleZoomIn();
           break;
         case "zoom-out":
-          updateActiveTab((tab) => ({
-            ...tab,
-            zoomMode: "custom",
-            customZoomScale: Math.max(0.4, Number((tab.customZoomScale - 0.15).toFixed(2))),
-          }));
+          handleZoomOut();
+          break;
+        case "copy-smart":
+          void handleCopySmart();
+          break;
+        case "paste-smart":
+          void handlePasteSmart(false);
+          break;
+        case "paste-onto-page":
+          void handlePasteSmart(true);
           break;
         case "toggle-thumbnails":
           updateActiveTab((tab) => ({ ...tab, showThumbnails: !tab.showThumbnails }));
@@ -1649,9 +2215,15 @@ export function App() {
     handleSelectTab,
     handleSave,
     handleSaveAs,
+    handlePrint,
     handleEmail,
     handleUndo,
     handleRedo,
+    handleFitWidth,
+    handleZoomIn,
+    handleZoomOut,
+    handleCopySmart,
+    handlePasteSmart,
     updateActiveTab,
     pages.length,
     currentPage,
@@ -1715,48 +2287,6 @@ export function App() {
       }
     },
     [pages, selectedPageIds, updateActiveTab]
-  );
-
-  // Annotation mutations
-  const handleAddAnnotation = useCallback(
-    (pageId: string, ann: PageAnnotation) => {
-      const nextPages = pages.map((p) =>
-        p.id === pageId ? { ...p, annotations: [...p.annotations, ann] } : p
-      );
-      commitSnapshot(nextPages);
-    },
-    [pages, commitSnapshot]
-  );
-
-  const handleUpdateAnnotation = useCallback(
-    (pageId: string, annId: string, patch: Partial<PageAnnotation>) => {
-      // Live update without flooding undo stack for every drag pixel
-      updateActiveTab((tab) => ({
-        ...tab,
-        pages: tab.pages.map((p) =>
-          p.id === pageId
-            ? {
-                ...p,
-                annotations: p.annotations.map((a) => (a.id === annId ? { ...a, ...patch } : a)),
-              }
-            : p
-        ),
-        isDirty: true,
-      }));
-    },
-    [updateActiveTab]
-  );
-
-  const handleDeleteAnnotation = useCallback(
-    (pageId: string, annId: string) => {
-      const nextPages = pages.map((p) =>
-        p.id === pageId
-          ? { ...p, annotations: p.annotations.filter((a) => a.id !== annId) }
-          : p
-      );
-      commitSnapshot(nextPages);
-    },
-    [pages, commitSnapshot]
   );
 
   const convertRawToSource = useCallback(
@@ -2016,7 +2546,7 @@ export function App() {
   );
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#f6f1e8] text-[#1c1915] overflow-hidden">
       <TopBar
         hasDocument={pages.length > 0}
         documentName={documentName}
@@ -2024,8 +2554,9 @@ export function App() {
         currentPage={currentPage}
         totalPages={pages.length}
         zoomMode={zoomMode}
-        zoomPercent={customZoomScale * 100}
+        zoomPercent={zoomMode === "fit-width" ? effectiveFitScale * 100 : customZoomScale * 100}
         canUndo={undoStack.length > 0}
+        undoCount={undoStack.length}
         canRedo={redoStack.length > 0}
         showThumbnails={showThumbnails}
         showPageGrid={showPageGrid}
@@ -2040,24 +2571,12 @@ export function App() {
         onNewWindow={handleNewWindow}
         onSave={handleSave}
         onSaveAs={handleSaveAs}
+        onPrint={handlePrint}
+        isPrinting={isPrinting}
         onJumpToPage={(n) => setScrollToPageSignal({ pageNumber: n, seq: Date.now() })}
-        onFitWidth={() => {
-          updateActiveTab((tab) => ({ ...tab, zoomMode: "fit-width", customZoomScale: 1 }));
-        }}
-        onZoomIn={() => {
-          updateActiveTab((tab) => ({
-            ...tab,
-            zoomMode: "custom",
-            customZoomScale: Math.min(3, Number((tab.customZoomScale + 0.15).toFixed(2))),
-          }));
-        }}
-        onZoomOut={() => {
-          updateActiveTab((tab) => ({
-            ...tab,
-            zoomMode: "custom",
-            customZoomScale: Math.max(0.4, Number((tab.customZoomScale - 0.15).toFixed(2))),
-          }));
-        }}
+        onFitWidth={handleFitWidth}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onToggleThumbnails={() => {
@@ -2134,8 +2653,8 @@ export function App() {
           updateStatus.state === "downloading" ||
           updateStatus.state === "downloaded") &&
         updateStatus.version !== dismissedUpdateVersion && (
-          <div className="shrink-0 bg-emerald-950/90 border-b border-emerald-700/60 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-3 text-emerald-100">
+          <div className="shrink-0 bg-[#ede6d9] border-b border-[#c4a265] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0c1f33]">
+            <div className="flex items-center gap-3">
               {updateStatus.state === "available" && (
                 <span>
                   <strong className="font-semibold">Broker PDF v{updateStatus.version}</strong> is available.
@@ -2146,9 +2665,9 @@ export function App() {
                   <span>
                     Downloading Broker PDF v{updateStatus.version}… {updateStatus.percent ?? 0}%
                   </span>
-                  <div className="w-28 h-1.5 bg-emerald-900 rounded-full overflow-hidden">
+                  <div className="w-28 h-1.5 bg-[#dfd6c7] overflow-hidden">
                     <div
-                      className="h-full bg-emerald-400 transition-all"
+                      className="h-full bg-[#2f5d50] transition-all"
                       style={{ width: `${updateStatus.percent ?? 0}%` }}
                     />
                   </div>
@@ -2164,7 +2683,7 @@ export function App() {
               {updateStatus.state === "available" && (
                 <button
                   onClick={() => window.brokerPdf?.updater.downloadUpdate()}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
+                  className="px-2.5 py-1 bg-[#2f5d50] hover:bg-[#244a3f] text-[#fffaf3] font-medium cursor-pointer"
                 >
                   {updateStatus.manualOnly ? "Download Installer (.dmg)" : "Download Update"}
                 </button>
@@ -2172,7 +2691,7 @@ export function App() {
               {updateStatus.state === "downloaded" && (
                 <button
                   onClick={() => window.brokerPdf?.updater.installUpdate()}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
+                  className="px-2.5 py-1 bg-[#2f5d50] hover:bg-[#244a3f] text-[#fffaf3] font-medium cursor-pointer"
                 >
                   Restart &amp; Install
                 </button>
@@ -2180,7 +2699,7 @@ export function App() {
               {updateStatus.state !== "downloading" && (
                 <button
                   onClick={() => setDismissedUpdateVersion(updateStatus.version ?? "dismissed")}
-                  className="px-2 py-1 rounded-lg text-emerald-300/80 hover:text-emerald-100 cursor-pointer"
+                  className="px-2 py-1 text-[#6b6459] hover:text-[#1c1915] cursor-pointer"
                 >
                   Dismiss
                 </button>
@@ -2191,39 +2710,39 @@ export function App() {
 
       {/* Dropped file choice bar */}
       {pendingDropAssets && (
-        <div className="shrink-0 bg-sky-950/90 border-b border-sky-700/60 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="text-sky-100">
+        <div className="shrink-0 bg-[#ede6d9] border-b border-[#c4a265] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0c1f33]">
+          <span>
             Dropped <strong className="font-semibold">{pendingDropAssets[0].name}</strong>
             {pendingDropAssets.length > 1 ? ` (+${pendingDropAssets.length - 1} more)` : ""}:
           </span>
           <div className="flex flex-wrap gap-1.5">
             <button
               onClick={() => resolvePendingDrop("replace")}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#c4a265] hover:bg-[#b59050] text-[#0c1f33] font-semibold cursor-pointer"
             >
               Replace Page {currentPage}
             </button>
             <button
               onClick={() => resolvePendingDrop("insert-after")}
-              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#0c1f33] hover:bg-[#16304a] text-[#fffaf3] font-medium cursor-pointer"
             >
               Insert After Page {currentPage}
             </button>
             <button
               onClick={() => resolvePendingDrop("append")}
-              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#fffaf3] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] font-medium cursor-pointer"
             >
               Append to End
             </button>
             <button
               onClick={() => resolvePendingDrop("open")}
-              className="px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#2f5d50] hover:bg-[#244a3f] text-[#fffaf3] font-medium cursor-pointer"
             >
               Open in New Tab
             </button>
             <button
               onClick={() => resolvePendingDrop("cancel")}
-              className="px-2.5 py-1 rounded-lg text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="px-2.5 py-1 text-[#6b6459] hover:text-[#1c1915] cursor-pointer"
             >
               Cancel
             </button>
@@ -2233,8 +2752,8 @@ export function App() {
 
       {/* Dropped document tab choice bar */}
       {pendingDropTab && (
-        <div className="shrink-0 bg-indigo-950/90 border-b border-indigo-600/60 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="text-indigo-100">
+        <div className="shrink-0 bg-[#ede6d9] border-b border-[#c4a265] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0c1f33]">
+          <span>
             Combine <strong className="font-semibold">{pendingDropTab.documentName}</strong> (
             {pendingDropTab.pages.length}p) into{" "}
             <strong className="font-semibold">{documentName}</strong>:
@@ -2242,31 +2761,31 @@ export function App() {
           <div className="flex flex-wrap gap-1.5">
             <button
               onClick={() => resolvePendingDropTab("replace")}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#c4a265] hover:bg-[#b59050] text-[#0c1f33] font-semibold cursor-pointer"
             >
               Replace Page {currentPage}
             </button>
             <button
               onClick={() => resolvePendingDropTab("insert-after")}
-              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#0c1f33] hover:bg-[#16304a] text-[#fffaf3] font-medium cursor-pointer"
             >
               Insert All After Page {currentPage}
             </button>
             <button
               onClick={() => resolvePendingDropTab("append")}
-              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#fffaf3] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] font-medium cursor-pointer"
             >
               Append to End
             </button>
             <button
               onClick={() => resolvePendingDropTab("pick")}
-              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-medium cursor-pointer"
+              className="px-2.5 py-1 bg-[#2f5d50] hover:bg-[#244a3f] text-[#fffaf3] font-medium cursor-pointer"
             >
               Pick Specific Pages…
             </button>
             <button
               onClick={() => resolvePendingDropTab("cancel")}
-              className="px-2.5 py-1 rounded-lg text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="px-2.5 py-1 text-[#6b6459] hover:text-[#1c1915] cursor-pointer"
             >
               Cancel
             </button>
@@ -2348,6 +2867,9 @@ export function App() {
               activeTool={activeTool}
               activeStamp={activeStamp}
               flattenOnSave={flattenOnSave}
+              canUndo={undoStack.length > 0}
+              undoCount={undoStack.length}
+              onUndo={handleUndo}
               onSetActiveTool={setActiveTool}
               onToggleFlattenOnSave={() => setFlattenOnSave((v) => !v)}
               onOpenStampModal={() => setShowStampModal(true)}
@@ -2359,6 +2881,10 @@ export function App() {
               onAddAnnotation={handleAddAnnotation}
               onUpdateAnnotation={handleUpdateAnnotation}
               onDeleteAnnotation={handleDeleteAnnotation}
+              selectedAnnId={selectedAnnId}
+              onSelectAnn={setSelectedAnnId}
+              onCopyAnnotation={(pageId, ann) => void handleCopyAnnotation(pageId, ann)}
+              onPasteOntoPage={() => void handlePasteSmart(true)}
               onOpenFile={handleOpenDialog}
               onOpenCloud={() => {
                 setShowEmailDrawer(false);
@@ -2369,12 +2895,18 @@ export function App() {
                 setShowCloudDrawer(false);
                 setShowEmailDrawer(true);
               }}
+              onOpenSecurity={() => setShowSecurityModal(true)}
               recentFiles={recentFiles}
               onOpenRecent={handleOpenRecent}
               onClearRecents={handleClearRecents}
               onDroppedFiles={handleDroppedFiles}
               onDroppedTab={handleDroppedTabOnCanvas}
               scrollToPageSignal={scrollToPageSignal}
+              onZoomChange={handleSetCustomZoom}
+              onZoomIn={handleZoomIn}
+              onZoomOut={handleZoomOut}
+              onFitWidth={handleFitWidth}
+              onEffectiveFitScaleChange={setEffectiveFitScale}
             />
           </>
         )}
@@ -2391,6 +2923,23 @@ export function App() {
             onSelectFolderName={setActiveFolderName}
             onStatusChange={setCloudStatus}
             onBuildPdfBytes={() => buildCurrentPdfBytes()}
+            onBuildClassificationInput={async () => {
+              const textPreview = await extractDocumentTextForAi(
+                sources,
+                pages,
+                1,
+                6_000
+              ).catch(() => "");
+              if (textPreview.trim().length >= 80 || pages.length === 0) {
+                return { textPreview };
+              }
+              const previewPages = pages.slice(0, 2);
+              const pdfBytes = await buildPdfBytes(sources, previewPages, {
+                flatten: false,
+                rasterizeRedactedPage: (p) => rasterizePageForRedactionOrExport(sources, p, 1.4),
+              }).catch(() => undefined);
+              return { textPreview, pdfBytes };
+            }}
             onOpenPdfFile={async (file, syncMeta) => {
               await openSourceAsTab(file, syncMeta);
               notify(`Opened ${file.name} from Broker Cloud`);
@@ -2620,18 +3169,52 @@ export function App() {
         <SecurityComplianceModal onClose={() => setShowSecurityModal(false)} />
       )}
 
+      {showPrintModal && pages.length > 0 && (
+        <PrintModal
+          documentName={documentName}
+          totalPages={pages.length}
+          currentPage={currentPage}
+          selectedPageNumbers={pages
+            .map((p, idx) => (selectedPageIds.has(p.id) ? idx + 1 : 0))
+            .filter((n) => n > 0)}
+          busy={isPrinting}
+          busyLabel={printBusyLabel}
+          error={printError}
+          onPrint={(opts) => void handleExecutePrint(opts)}
+          onOpenInSystemViewer={(nums) => void handleOpenInSystemPrint(nums)}
+          onClose={() => {
+            if (!isPrinting) setShowPrintModal(false);
+          }}
+        />
+      )}
+
       {/* Toast */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl shadow-2xl border text-xs font-medium ${
+          className={`fixed bottom-4 right-4 z-50 px-4 py-2.5 shadow-xl border text-xs font-medium ${
             toast.isError
-              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
-              : "bg-slate-900/95 border-slate-700 text-slate-100"
+              ? "bg-[#8f3d32] border-[#c4a265] text-[#fffaf3]"
+              : "bg-[#0c1f33] border-[#c4a265] text-[#fffaf3]"
           }`}
         >
           {toast.text}
         </div>
       )}
+
+      {printJob &&
+        createPortal(
+          <div className="egan-print-sheet" aria-hidden="true">
+            {printJob.pages.map((p) => (
+              <div
+                key={p.id}
+                className={`egan-print-page ${p.isLandscape ? "is-landscape" : "is-portrait"}`}
+              >
+                <img src={p.url} alt="" />
+              </div>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

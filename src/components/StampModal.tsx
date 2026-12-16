@@ -145,23 +145,27 @@ export const StampModal: React.FC<StampModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-[#0c1f33]/45 backdrop-blur-xs flex items-center justify-center p-4 text-[#1c1915]">
+      <div className="w-full max-w-lg bg-[#fffaf3] border border-[#cfc4b3] shadow-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#cfc4b3] bg-[#f6f1e8] flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">Signatures, Stamps &amp; Broker Clauses</h2>
-            <p className="text-xs text-slate-400">Saved locally on your machine with optional brokerage clause sync.</p>
+            <h2 className="font-egan-display text-sm font-bold text-[#0c1f33]">
+              Signatures, Stamps &amp; Broker Clauses
+            </h2>
+            <p className="text-xs text-[#6b6459]">
+              Saved locally on your machine with optional brokerage clause sync.
+            </p>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
+            className="p-1.5 hover:bg-[#ede6d9] text-[#6b6459] hover:text-[#1c1915] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="px-5 pt-3 flex gap-2 border-b border-slate-800">
+        <div className="px-5 pt-3 flex gap-2 border-b border-[#cfc4b3] bg-[#f6f1e8]">
           {[
             { id: "saved", text: `Saved (${stamps.length})` },
             { id: "draw", text: "Draw Signature" },
@@ -171,10 +175,10 @@ export const StampModal: React.FC<StampModalProps> = ({
             <button
               key={t.id}
               onClick={() => setTab(t.id as typeof tab)}
-              className={`px-3 py-2 text-xs font-medium border-b-2 transition cursor-pointer ${
+              className={`px-3 py-2 text-xs font-semibold border-b-2 transition cursor-pointer ${
                 tab === t.id
-                  ? "border-sky-500 text-sky-400"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
+                  ? "border-[#0c1f33] text-[#0c1f33]"
+                  : "border-transparent text-[#6b6459] hover:text-[#1c1915]"
               }`}
             >
               {t.text}
@@ -187,18 +191,18 @@ export const StampModal: React.FC<StampModalProps> = ({
             <div className="space-y-3">
               {stamps.length === 0 ? (
                 <div className="text-center py-8 space-y-3">
-                  <PenTool className="w-8 h-8 text-slate-500 mx-auto" />
-                  <p className="text-xs text-slate-400">
+                  <PenTool className="w-8 h-8 text-[#a67c3d] mx-auto" />
+                  <p className="text-xs text-[#6b6459]">
                     No saved signatures or stamps yet. Draw one, upload an image, or create a text stamp.
                   </p>
                   <div className="flex justify-center gap-2">
                     <button
                       onClick={() => setTab("draw")}
-                      className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium cursor-pointer"
+                      className="px-3 py-1.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] text-[#fffaf3] text-xs font-medium cursor-pointer"
                     >
                       Draw Signature
                     </button>
-                    <label className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer flex items-center gap-1.5">
+                    <label className="px-3 py-1.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-xs font-medium cursor-pointer flex items-center gap-1.5">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Upload PNG/JPG</span>
                       <input type="file" accept="image/png,image/jpeg" className="hidden" onChange={handleUploadImage} />
@@ -217,13 +221,13 @@ export const StampModal: React.FC<StampModalProps> = ({
                             onSelectStamp(s);
                             onClose();
                           }}
-                          className={`group relative rounded-xl p-3 border cursor-pointer transition ${
+                          className={`group relative p-3 border cursor-pointer transition ${
                             active
-                              ? "border-sky-500 bg-sky-500/15"
-                              : "border-slate-700 bg-slate-800/50 hover:border-slate-500"
+                              ? "border-[#0c1f33] bg-[#c4a265]/20"
+                              : "border-[#cfc4b3] bg-[#f6f1e8] hover:border-[#a67c3d]"
                           }`}
                         >
-                          <div className="h-14 bg-white rounded-lg flex items-center justify-center p-2 overflow-hidden">
+                          <div className="h-14 bg-white border border-[#e5dac8] flex items-center justify-center p-2 overflow-hidden">
                             {s.imageDataUrl ? (
                               <img src={s.imageDataUrl} alt={s.label} className="max-h-full max-w-full object-contain" />
                             ) : (
@@ -236,8 +240,8 @@ export const StampModal: React.FC<StampModalProps> = ({
                             )}
                           </div>
                           <div className="mt-2 flex items-center justify-between">
-                            <span className="text-xs text-slate-200 truncate">{s.label}</span>
-                            {active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                            <span className="text-xs font-medium text-[#0c1f33] truncate">{s.label}</span>
+                            {active && <Check className="w-3.5 h-3.5 text-[#2f5d50] shrink-0" />}
                           </div>
                           <button
                             onClick={(e) => {
@@ -245,7 +249,7 @@ export const StampModal: React.FC<StampModalProps> = ({
                               onSaveStamps(stamps.filter((item) => item.id !== s.id));
                             }}
                             title="Delete saved stamp"
-                            className="opacity-0 group-hover:opacity-100 absolute top-2 right-2 p-1 rounded bg-slate-900/90 text-slate-400 hover:text-rose-400 cursor-pointer"
+                            className="opacity-0 group-hover:opacity-100 absolute top-2 right-2 p-1 bg-[#fffaf3] border border-[#cfc4b3] text-[#6b6459] hover:text-[#8f3d32] cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -253,17 +257,17 @@ export const StampModal: React.FC<StampModalProps> = ({
                       );
                     })}
                   </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                    <label className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer flex items-center gap-1.5">
+                  <div className="flex items-center justify-between pt-2 border-t border-[#cfc4b3]">
+                    <label className="px-3 py-1.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-xs font-medium cursor-pointer flex items-center gap-1.5">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Upload Image</span>
                       <input type="file" accept="image/png,image/jpeg" className="hidden" onChange={handleUploadImage} />
                     </label>
                     <button
                       onClick={() => setTab("draw")}
-                      className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-1.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] text-[#fffaf3] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-3.5 h-3.5 text-[#c4a265]" />
                       <span>New Signature</span>
                     </button>
                   </div>
@@ -276,21 +280,21 @@ export const StampModal: React.FC<StampModalProps> = ({
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Label</label>
+                  <label className="block text-[11px] text-[#6b6459] mb-1">Label</label>
                   <input
                     type="text"
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+                    className="w-full px-2.5 py-1.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915] focus:outline-none focus:border-[#0c1f33]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Type &amp; Ink</label>
+                  <label className="block text-[11px] text-[#6b6459] mb-1">Type &amp; Ink</label>
                   <div className="flex items-center gap-2">
                     <select
                       value={kind}
                       onChange={(e) => setKind(e.target.value as "signature" | "initials")}
-                      className="flex-1 px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-100"
+                      className="flex-1 px-2 py-1.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                     >
                       <option value="signature">Signature</option>
                       <option value="initials">Initials</option>
@@ -298,14 +302,14 @@ export const StampModal: React.FC<StampModalProps> = ({
                     <button
                       onClick={() => setInkColor("#0f172a")}
                       className={`w-6 h-6 rounded-full bg-slate-900 border-2 cursor-pointer ${
-                        inkColor === "#0f172a" ? "border-sky-400" : "border-slate-600"
+                        inkColor === "#0f172a" ? "border-[#c4a265] scale-110" : "border-[#cfc4b3]"
                       }`}
                       title="Black Ink"
                     />
                     <button
                       onClick={() => setInkColor("#1d4ed8")}
                       className={`w-6 h-6 rounded-full bg-blue-700 border-2 cursor-pointer ${
-                        inkColor === "#1d4ed8" ? "border-sky-400" : "border-slate-600"
+                        inkColor === "#1d4ed8" ? "border-[#c4a265] scale-110" : "border-[#cfc4b3]"
                       }`}
                       title="Blue Ink"
                     />
@@ -313,7 +317,7 @@ export const StampModal: React.FC<StampModalProps> = ({
                 </div>
               </div>
 
-              <div className="bg-white rounded-xl border border-slate-700 overflow-hidden">
+              <div className="bg-white border border-[#cfc4b3] overflow-hidden">
                 <canvas
                   ref={canvasRef}
                   width={680}
@@ -328,7 +332,7 @@ export const StampModal: React.FC<StampModalProps> = ({
               <div className="flex items-center justify-between">
                 <button
                   onClick={clearCanvas}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#ede6d9] hover:bg-[#dfd6c7] border border-[#cfc4b3] text-[#1c1915] text-xs font-medium cursor-pointer"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>Clear</span>
@@ -336,7 +340,7 @@ export const StampModal: React.FC<StampModalProps> = ({
                 <button
                   onClick={handleSaveDrawing}
                   disabled={!hasInk}
-                  className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+                  className="px-4 py-1.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] disabled:opacity-40 text-[#fffaf3] text-xs font-semibold cursor-pointer"
                 >
                   Save &amp; Use
                 </button>
@@ -347,31 +351,31 @@ export const StampModal: React.FC<StampModalProps> = ({
           {tab === "text" && (
             <div className="space-y-4">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Stamp Text</label>
+                <label className="block text-[11px] text-[#6b6459] mb-1">Stamp Text</label>
                 <input
                   type="text"
                   value={stampText}
                   onChange={(e) => setStampText(e.target.value)}
                   placeholder="e.g. COUNTER-OFFER #1, INITIAL HERE, APPROVED"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-sky-500"
+                  className="w-full px-3 py-2 bg-[#f6f1e8] border border-[#cfc4b3] text-sm text-[#1c1915] focus:outline-none focus:border-[#0c1f33]"
                 />
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">Color:</span>
+                <span className="text-xs text-[#6b6459]">Color:</span>
                 {["#b91c1c", "#1d4ed8", "#047857", "#0f172a"].map((c) => (
                   <button
                     key={c}
                     onClick={() => setStampColor(c)}
                     style={{ backgroundColor: c }}
                     className={`w-6 h-6 rounded-full border-2 cursor-pointer ${
-                      stampColor === c ? "border-white scale-110" : "border-transparent"
+                      stampColor === c ? "border-[#0c1f33] scale-110" : "border-[#cfc4b3]"
                     }`}
                   />
                 ))}
               </div>
 
-              <div className="bg-white rounded-xl p-4 flex items-center justify-center">
+              <div className="bg-white border border-[#cfc4b3] p-4 flex items-center justify-center">
                 <span
                   style={{ color: stampColor, borderColor: stampColor }}
                   className="px-3 py-1 border-2 rounded font-bold tracking-wider text-sm"
@@ -384,7 +388,7 @@ export const StampModal: React.FC<StampModalProps> = ({
                 <button
                   onClick={handleSaveTextStamp}
                   disabled={!stampText.trim()}
-                  className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+                  className="px-4 py-1.5 bg-[#0c1f33] hover:bg-[#16304a] border border-[#c4a265] disabled:opacity-40 text-[#fffaf3] text-xs font-semibold cursor-pointer"
                 >
                   Save &amp; Use Stamp
                 </button>
@@ -398,7 +402,7 @@ export const StampModal: React.FC<StampModalProps> = ({
                 {snippets.map((snp) => (
                   <div
                     key={snp.id}
-                    className="rounded-xl bg-slate-800/60 border border-slate-700/80 p-2.5 flex items-start justify-between gap-2"
+                    className="bg-[#f6f1e8] border border-[#cfc4b3] p-2.5 flex items-start justify-between gap-2"
                   >
                     <button
                       type="button"
@@ -409,17 +413,17 @@ export const StampModal: React.FC<StampModalProps> = ({
                       }}
                       className="text-left flex-1 min-w-0 cursor-pointer disabled:opacity-50"
                     >
-                      <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                      <div className="text-xs font-semibold text-[#2f5d50] flex items-center gap-1.5">
                         <FileText className="w-3.5 h-3.5 shrink-0" />
                         <span>{snp.label}</span>
                       </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">{snp.text}</div>
+                      <div className="text-[11px] text-[#1c1915] mt-0.5 leading-snug">{snp.text}</div>
                     </button>
                     {onSaveSnippets && (
                       <button
                         type="button"
                         onClick={() => onSaveSnippets(snippets.filter((x) => x.id !== snp.id))}
-                        className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
+                        className="p-1 text-[#6b6459] hover:text-[#8f3d32] cursor-pointer shrink-0"
                         title="Remove clause"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -429,22 +433,22 @@ export const StampModal: React.FC<StampModalProps> = ({
                 ))}
               </div>
               {onSaveSnippets && (
-                <div className="pt-2 border-t border-slate-800 space-y-2">
-                  <div className="text-[11px] font-medium text-slate-300">Add Custom Clause Snippet</div>
+                <div className="pt-2 border-t border-[#cfc4b3] space-y-2">
+                  <div className="text-[11px] font-medium text-[#1c1915]">Add Custom Clause Snippet</div>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={newClauseLabel}
                       onChange={(e) => setNewClauseLabel(e.target.value)}
                       placeholder="Short name (e.g. Appraisal Gap)"
-                      className="w-40 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-100"
+                      className="w-40 px-2.5 py-1.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                     />
                     <input
                       type="text"
                       value={newClauseText}
                       onChange={(e) => setNewClauseText(e.target.value)}
                       placeholder="Contract clause text…"
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-100"
+                      className="flex-1 px-2.5 py-1.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs text-[#1c1915]"
                     />
                     <button
                       type="button"
@@ -460,7 +464,7 @@ export const StampModal: React.FC<StampModalProps> = ({
                         setNewClauseLabel("");
                         setNewClauseText("");
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+                      className="px-3 py-1.5 bg-[#2f5d50] hover:bg-[#244a3f] disabled:opacity-40 text-[#fffaf3] text-xs font-medium cursor-pointer"
                     >
                       Add
                     </button>

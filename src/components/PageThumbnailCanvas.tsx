@@ -63,7 +63,7 @@ export const PageThumbnailCanvas: React.FC<PageThumbnailCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="w-full bg-white rounded-md overflow-hidden shadow-md flex items-center justify-center"
+      className="w-full bg-white ring-1 ring-[#cfc4b3] overflow-hidden shadow-md flex items-center justify-center"
       style={{ aspectRatio: `${effective.widthPt} / ${effective.heightPt}` }}
     >
       <canvas ref={canvasRef} className="w-full h-full object-contain block pointer-events-none" />
