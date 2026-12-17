@@ -28,6 +28,10 @@ const bridge: BrokerPdfBridge = {
 
   pasteNative: () => ipcRenderer.invoke("clipboard:paste-native"),
 
+  setClipboardContextState: (state: { canCopy: boolean; canCut: boolean }) => {
+    ipcRenderer.send("clipboard:set-context-state", state);
+  },
+
   openNewWindow: (initialFile?: OpenFileResult) => ipcRenderer.invoke("window:open-new", initialFile),
 
   closeCurrentWindow: () => {

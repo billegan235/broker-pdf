@@ -2196,11 +2196,36 @@ export function App() {
   );
 
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+  const [hasTextSelection, setHasTextSelection] = useState(false);
   const copiedAnnotationRef = useRef<CopiedAnnotationEntry | null>(null);
+  const modKeyLabel =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+      ? "⌘"
+      : "Ctrl+";
 
   useEffect(() => {
     setSelectedAnnId(null);
   }, [activeTabId]);
+
+  useEffect(() => {
+    const syncSelectionState = () => {
+      const activeEl = document.activeElement;
+      let inputSel = false;
+      if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) {
+        inputSel = (activeEl.selectionEnd ?? 0) > (activeEl.selectionStart ?? 0);
+      }
+      const domSel = (window.getSelection()?.toString() ?? "").trim().length > 0;
+      const hasSel = inputSel || domSel;
+      setHasTextSelection(hasSel);
+      window.brokerPdf?.setClipboardContextState?.({
+        canCopy: hasSel || Boolean(selectedAnnId),
+        canCut: inputSel || Boolean(selectedAnnId),
+      });
+    };
+    syncSelectionState();
+    document.addEventListener("selectionchange", syncSelectionState);
+    return () => document.removeEventListener("selectionchange", syncSelectionState);
+  }, [selectedAnnId]);
 
   const readOsClipboardPayload = useCallback(async (): Promise<ClipboardSnapshotPayload> => {
     try {
@@ -2217,22 +2242,26 @@ export function App() {
     return { text: "" };
   }, []);
 
+  const writeClipboardTextSafe = useCallback(async (text: string) => {
+    try {
+      if (window.brokerPdf?.writeClipboardText) {
+        await window.brokerPdf.writeClipboardText(text);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   const handleCopyAnnotation = useCallback(
-    async (pageId: string, ann: PageAnnotation) => {
+    async (pageId: string, ann: PageAnnotation, silent = false) => {
       const osPayload = await readOsClipboardPayload();
       let osFingerprintAtCopy = getClipboardFingerprint(osPayload);
 
       if (ann.text && ann.text.trim().length > 0) {
-        try {
-          if (window.brokerPdf?.writeClipboardText) {
-            await window.brokerPdf.writeClipboardText(ann.text);
-          } else if (navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(ann.text);
-          }
-          osFingerprintAtCopy = getClipboardFingerprint({ text: ann.text });
-        } catch {
-          // Non-fatal
-        }
+        await writeClipboardTextSafe(ann.text);
+        osFingerprintAtCopy = getClipboardFingerprint({ text: ann.text });
       }
 
       copiedAnnotationRef.current = {
@@ -2240,55 +2269,137 @@ export function App() {
         sourcePageId: pageId,
         osFingerprintAtCopy,
       };
-      const label =
-        ann.kind === "signature"
-          ? "signature"
-          : ann.kind === "text"
-            ? "text box"
-            : ann.kind;
-      notify(`Copied ${label} — press ⌘V to paste onto any page.`);
+      if (!silent) {
+        const label =
+          ann.kind === "signature"
+            ? "signature"
+            : ann.kind === "text"
+              ? "text box"
+              : ann.kind;
+        notify(`Copied ${label} — press ${modKeyLabel}V to paste onto any page.`);
+      }
     },
-    [readOsClipboardPayload, notify]
+    [readOsClipboardPayload, writeClipboardTextSafe, modKeyLabel, notify]
   );
 
-  const handleCopySmart = useCallback(async () => {
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLElement &&
-      (activeEl.tagName === "INPUT" ||
-        activeEl.tagName === "TEXTAREA" ||
-        activeEl.tagName === "SELECT" ||
-        activeEl.isContentEditable)
-    ) {
-      return;
-    }
-
-    const selText = window.getSelection()?.toString() ?? "";
-    if (selText.trim().length > 0) {
-      try {
-        if (window.brokerPdf?.writeClipboardText) {
-          await window.brokerPdf.writeClipboardText(selText);
-        } else if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(selText);
+  const handleCopySmart = useCallback(
+    async (manualFromToolbar = false) => {
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement
+      ) {
+        const start = activeEl.selectionStart ?? 0;
+        const end = activeEl.selectionEnd ?? 0;
+        if (manualFromToolbar && end > start) {
+          const slice = activeEl.value.slice(start, end);
+          await writeClipboardTextSafe(slice);
+          copiedAnnotationRef.current = null;
+          notify(`Copied selected text (${slice.length} chars) — press ${modKeyLabel}V to paste.`);
         }
-      } catch {
-        // Electron copy also writes selection cleanly
+        return;
       }
-      copiedAnnotationRef.current = null;
-      notify(`Copied selected text (${selText.trim().length} chars) — press ⌘V to paste.`);
-      return;
-    }
+      if (
+        activeEl instanceof HTMLElement &&
+        (activeEl.tagName === "SELECT" || activeEl.isContentEditable)
+      ) {
+        return;
+      }
 
-    if (selectedAnnId) {
-      for (const p of pages) {
-        const match = p.annotations.find((a) => a.id === selectedAnnId);
-        if (match) {
-          await handleCopyAnnotation(p.id, match);
-          return;
+      const selText = window.getSelection()?.toString() ?? "";
+      if (selText.trim().length > 0) {
+        await writeClipboardTextSafe(selText);
+        copiedAnnotationRef.current = null;
+        notify(`Copied selected text (${selText.trim().length} chars) — press ${modKeyLabel}V to paste.`);
+        return;
+      }
+
+      if (selectedAnnId) {
+        for (const p of pages) {
+          const match = p.annotations.find((a) => a.id === selectedAnnId);
+          if (match) {
+            await handleCopyAnnotation(p.id, match);
+            return;
+          }
         }
       }
-    }
-  }, [selectedAnnId, pages, handleCopyAnnotation, notify]);
+
+      if (manualFromToolbar) {
+        notify("Highlight PDF text or click a markup first to copy.", true);
+      }
+    },
+    [selectedAnnId, pages, handleCopyAnnotation, writeClipboardTextSafe, modKeyLabel, notify]
+  );
+
+  const handleCutSmart = useCallback(
+    async (manualFromToolbar = false) => {
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement
+      ) {
+        const start = activeEl.selectionStart ?? 0;
+        const end = activeEl.selectionEnd ?? 0;
+        if (manualFromToolbar && end > start) {
+          const slice = activeEl.value.slice(start, end);
+          await writeClipboardTextSafe(slice);
+          copiedAnnotationRef.current = null;
+          const nativeSetter = Object.getOwnPropertyDescriptor(
+            Object.getPrototypeOf(activeEl),
+            "value"
+          )?.set;
+          const nextValue = activeEl.value.slice(0, start) + activeEl.value.slice(end);
+          if (nativeSetter) {
+            nativeSetter.call(activeEl, nextValue);
+          } else {
+            activeEl.value = nextValue;
+          }
+          activeEl.setSelectionRange(start, start);
+          activeEl.dispatchEvent(new Event("input", { bubbles: true }));
+          notify(`Cut text — press ${modKeyLabel}V to paste.`);
+        }
+        return;
+      }
+      if (
+        activeEl instanceof HTMLElement &&
+        (activeEl.tagName === "SELECT" || activeEl.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (selectedAnnId) {
+        for (const p of pages) {
+          const match = p.annotations.find((a) => a.id === selectedAnnId);
+          if (match) {
+            await handleCopyAnnotation(p.id, match, true);
+            handleDeleteAnnotation(p.id, match.id);
+            setSelectedAnnId(null);
+            const label =
+              match.kind === "signature"
+                ? "signature"
+                : match.kind === "text"
+                  ? "text box"
+                  : match.kind;
+            notify(`Cut ${label} — press ${modKeyLabel}V to paste.`);
+            return;
+          }
+        }
+      }
+
+      if (manualFromToolbar) {
+        notify("Select a markup or editable text first to cut.", true);
+      }
+    },
+    [
+      selectedAnnId,
+      pages,
+      handleCopyAnnotation,
+      handleDeleteAnnotation,
+      writeClipboardTextSafe,
+      modKeyLabel,
+      notify,
+    ]
+  );
 
   const handlePasteSmart = useCallback(
     async (forceOntoPage = false) => {
@@ -2328,7 +2439,7 @@ export function App() {
         handleAddAnnotation(targetPage.id, pasted);
         setSelectedAnnId(pasted.id);
         setActiveTool("select");
-        notify(`Pasted ${pasted.kind} onto page ${targetIdx + 1} (⌘Z to undo)`);
+        notify(`Pasted ${pasted.kind} onto page ${targetIdx + 1} (${modKeyLabel}Z to undo)`);
         return;
       }
 
@@ -2348,11 +2459,11 @@ export function App() {
       setActiveTool("select");
       notify(
         external.kind === "text"
-          ? `Pasted text box onto page ${targetIdx + 1} (⌘Z to undo)`
-          : `Pasted image onto page ${targetIdx + 1} (⌘Z to undo)`
+          ? `Pasted text box onto page ${targetIdx + 1} (${modKeyLabel}Z to undo)`
+          : `Pasted image onto page ${targetIdx + 1} (${modKeyLabel}Z to undo)`
       );
     },
-    [pages, currentPage, readOsClipboardPayload, handleAddAnnotation, notify]
+    [pages, currentPage, readOsClipboardPayload, handleAddAnnotation, modKeyLabel, notify]
   );
 
   // Menu commands from Electron native menu
@@ -2426,6 +2537,9 @@ export function App() {
         case "zoom-out":
           handleZoomOut();
           break;
+        case "cut-smart":
+          void handleCutSmart();
+          break;
         case "copy-smart":
           void handleCopySmart();
           break;
@@ -2484,6 +2598,7 @@ export function App() {
     handleFitWidth,
     handleZoomIn,
     handleZoomOut,
+    handleCutSmart,
     handleCopySmart,
     handlePasteSmart,
     updateActiveTab,
@@ -3221,6 +3336,10 @@ export function App() {
               selectedAnnId={selectedAnnId}
               onSelectAnn={setSelectedAnnId}
               onCopyAnnotation={(pageId, ann) => void handleCopyAnnotation(pageId, ann)}
+              canCopySelection={hasTextSelection || Boolean(selectedAnnId)}
+              canCutSelection={Boolean(selectedAnnId)}
+              onCopySelected={() => void handleCopySmart(true)}
+              onCutSelected={() => void handleCutSmart(true)}
               onPasteOntoPage={() => void handlePasteSmart(true)}
               onOpenFile={handleOpenDialog}
               onOpenCloud={() => {

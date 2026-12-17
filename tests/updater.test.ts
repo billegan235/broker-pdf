@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   checkGithubLatestRelease,
   compareSemver,
+  parseSha512FromMacManifest,
+  pickMacManifestUrl,
+  pickPlatformMacZipUrl,
   pickPlatformReleaseAssetUrl,
   pickReleaseDownloadUrl,
+  resolveAppBundlePath,
   selectLatestReleaseForPlatform,
 } from "../electron/updaterLogic";
 
@@ -123,5 +127,47 @@ describe("updaterLogic", () => {
     expect(res.updateAvailable).toBe(true);
     expect(res.latestVersion).toBe("1.1.1");
     expect(res.downloadUrl).toBe("https://ex/1.1.1.dmg");
+  });
+
+  it("extracts macOS zip/manifest URLs, parses SHA-512, and validates writable bundle paths", () => {
+    const assets = [
+      { name: "Broker-PDF-1.1.3-arm64.dmg", browser_download_url: "https://ex/Broker-PDF-1.1.3-arm64.dmg" },
+      { name: "Broker-PDF-1.1.3-arm64-mac.zip", browser_download_url: "https://ex/Broker-PDF-1.1.3-arm64-mac.zip" },
+      { name: "latest-mac.yml", browser_download_url: "https://ex/latest-mac.yml" },
+    ];
+    expect(pickPlatformMacZipUrl(assets)).toBe("https://ex/Broker-PDF-1.1.3-arm64-mac.zip");
+    expect(pickMacManifestUrl(assets)).toBe("https://ex/latest-mac.yml");
+
+    const yml = [
+      "version: 1.1.3",
+      "files:",
+      "  - url: Broker-PDF-1.1.3-arm64-mac.zip",
+      "    sha512: abc123zip==",
+      "    size: 136000000",
+      "  - url: Broker-PDF-1.1.3-arm64.dmg",
+      "    sha512: xyz789dmg==",
+      "    size: 141000000",
+      "path: Broker-PDF-1.1.3-arm64-mac.zip",
+      "sha512: abc123zip==",
+    ].join("\n");
+    expect(parseSha512FromMacManifest(yml, "Broker-PDF-1.1.3-arm64-mac.zip")).toBe("abc123zip==");
+    expect(parseSha512FromMacManifest(yml, "Broker%20PDF-1.1.3-arm64.dmg")).toBe("xyz789dmg==");
+
+    expect(resolveAppBundlePath("/Applications/Broker PDF.app/Contents/MacOS/Broker PDF")).toBe(
+      "/Applications/Broker PDF.app"
+    );
+    expect(resolveAppBundlePath("/Volumes/Broker PDF/Broker PDF.app/Contents/MacOS/Broker PDF")).toBeNull();
+    expect(
+      resolveAppBundlePath("/private/var/folders/x/y/AppTranslocation/abc/d/Broker PDF.app/Contents/MacOS/Broker PDF")
+    ).toBeNull();
+
+    const relResult = selectLatestReleaseForPlatform(
+      [{ tag_name: "v1.1.3", assets }],
+      "1.1.2",
+      "darwin",
+      "https://github.com/billegan235/broker-pdf/releases"
+    );
+    expect(relResult.macZipUrl).toBe("https://ex/Broker-PDF-1.1.3-arm64-mac.zip");
+    expect(relResult.macManifestUrl).toBe("https://ex/latest-mac.yml");
   });
 });
