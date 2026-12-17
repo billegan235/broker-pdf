@@ -23,6 +23,7 @@ import type {
   OutlookStatus,
   PageSourceFileResult,
 } from "../../electron/types";
+import type { OpenProvenance } from "../lib/pdfSecurityScanner";
 
 type ProviderMode = "gmail" | "gdrive" | "outlook" | "onedrive";
 
@@ -32,8 +33,16 @@ interface EmailCloudDrawerProps {
   hasOpenDocument: boolean;
   onGmailStatusChange: (next: GmailStatus) => void;
   onOutlookStatusChange: (next: OutlookStatus) => void;
-  onOpenFile: (file: PageSourceFileResult, sourceLabel: string) => Promise<void>;
-  onInsertFile: (file: PageSourceFileResult, sourceLabel: string) => Promise<void>;
+  onOpenFile: (
+    file: PageSourceFileResult,
+    sourceLabel: string,
+    provenance?: OpenProvenance
+  ) => Promise<void>;
+  onInsertFile: (
+    file: PageSourceFileResult,
+    sourceLabel: string,
+    provenance?: OpenProvenance
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -205,8 +214,13 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
         return;
       }
       const label = provider === "gmail" ? "Gmail" : "Outlook";
-      if (mode === "open") await onOpenFile(res.file, label);
-      else await onInsertFile(res.file, label);
+      const provenance: OpenProvenance = {
+        sourceLabel: label,
+        senderEmail: item.fromEmail || undefined,
+        senderName: item.fromName || undefined,
+      };
+      if (mode === "open") await onOpenFile(res.file, label, provenance);
+      else await onInsertFile(res.file, label, provenance);
     } finally {
       setBusyKey(null);
     }
@@ -227,8 +241,9 @@ export const EmailCloudDrawer: React.FC<EmailCloudDrawerProps> = ({
         return;
       }
       const label = item.provider === "gdrive" ? "Google Drive" : "OneDrive";
-      if (mode === "open") await onOpenFile(res.file, label);
-      else await onInsertFile(res.file, label);
+      const provenance: OpenProvenance = { sourceLabel: label };
+      if (mode === "open") await onOpenFile(res.file, label, provenance);
+      else await onInsertFile(res.file, label, provenance);
     } finally {
       setBusyKey(null);
     }
