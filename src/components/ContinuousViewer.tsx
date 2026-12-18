@@ -22,7 +22,6 @@ import {
   Strikethrough,
   Trash2,
   Type,
-  Undo2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -1095,9 +1094,6 @@ interface ContinuousViewerProps {
   activeTool: ActiveTool;
   activeStamp: SavedStamp | null;
   flattenOnSave: boolean;
-  canUndo?: boolean;
-  undoCount?: number;
-  onUndo?: () => void;
   onSetActiveTool: (tool: ActiveTool) => void;
   onToggleFlattenOnSave: () => void;
   onOpenStampModal: () => void;
@@ -1139,9 +1135,6 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
   activeTool,
   activeStamp,
   flattenOnSave,
-  canUndo = false,
-  undoCount = 0,
-  onUndo,
   onSetActiveTool,
   onToggleFlattenOnSave,
   onOpenStampModal,
@@ -1427,12 +1420,12 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
     >
       {/* Floating Annotate / Markup Bar */}
       {pages.length > 0 && showAnnotateBar && (
-        <div className="shrink-0 bg-[#fffaf3] border-b border-[#cfc4b3] px-3 py-1.5 space-y-1.5 select-none text-[#1c1915]">
-          <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar">
+        <div className="shrink-0 bg-[#fffaf3] border-b border-[#cfc4b3] px-2.5 py-1.5 space-y-1.5 select-none text-[#1c1915]">
+          <div className="flex flex-wrap items-center justify-center gap-1">
             <button
               onClick={() => onSetActiveTool("select")}
               title="Select text / move markups / scroll (Esc)"
-              className={`h-8 px-2.5 flex items-center gap-1.5 border text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+              className={`h-7 px-1.5 flex items-center gap-1 border text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTool === "select"
                   ? "bg-[#c4a265] text-[#0c1f33] border-[#a67c3d] font-semibold"
                   : "bg-[#f6f1e8] hover:bg-[#ede6d9] border-[#cfc4b3] text-[#1c1915]"
@@ -1442,7 +1435,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
               <span>Select</span>
             </button>
 
-            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
+            <div className="h-7 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               {onCutSelected && (
                 <button
                   type="button"
@@ -1450,7 +1443,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={onCutSelected}
                   title={`Cut selected markup or text (${MOD_KEY_LABEL}X)`}
-                  className="h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 text-[#1c1915] hover:bg-[#ede6d9] disabled:opacity-45 disabled:pointer-events-none transition cursor-pointer"
+                  className="h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 text-[#1c1915] hover:bg-[#ede6d9] disabled:opacity-45 disabled:pointer-events-none transition cursor-pointer"
                 >
                   <Scissors className="w-3.5 h-3.5 shrink-0 text-[#0c1f33]" />
                   <span>Cut</span>
@@ -1462,7 +1455,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={onCopySelected}
                   title={`Copy highlighted PDF text or selected markup (${MOD_KEY_LABEL}C)`}
-                  className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                  className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                     canCopySelection
                       ? "bg-[#0c1f33] text-[#fffaf3] hover:bg-[#16304a]"
                       : "text-[#1c1915] hover:bg-[#ede6d9]"
@@ -1477,7 +1470,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onPasteOntoPage}
                 title={`Paste text, image, or copied markup onto current page (${MOD_KEY_LABEL}V)`}
-                className="h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 text-[#1c1915] hover:bg-[#ede6d9] transition cursor-pointer"
+                className="h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 text-[#1c1915] hover:bg-[#ede6d9] transition cursor-pointer"
               >
                 <ClipboardPaste className="w-3.5 h-3.5 shrink-0 text-[#0c1f33]" />
                 <span>Paste</span>
@@ -1485,7 +1478,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
             </div>
 
             {/* Draw & Highlight */}
-            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
+            <div className="h-7 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               {[
                 { id: "highlight", label: "Highlight", icon: Highlighter },
                 { id: "strikethrough", label: "Strike", icon: Strikethrough },
@@ -1500,7 +1493,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                     key={item.id}
                     title={active ? "Click again or press Esc to turn off" : item.label}
                     onClick={() => onSetActiveTool(active ? "select" : (item.id as ActiveTool))}
-                    className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                    className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                       active
                         ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
                         : "text-[#1c1915] hover:bg-[#ede6d9]"
@@ -1514,11 +1507,11 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
             </div>
 
             {/* Text & Sign */}
-            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
+            <div className="h-7 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               <button
                 title={activeTool === "text" ? "Click again or press Esc to turn off" : "Insert Text Box"}
                 onClick={() => onSetActiveTool(activeTool === "text" ? "select" : "text")}
-                className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "text"
                     ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
                     : "text-[#1c1915] hover:bg-[#ede6d9]"
@@ -1531,7 +1524,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
               <button
                 title={activeTool === "date" ? "Click again or press Esc to turn off" : "Insert Today's Date"}
                 onClick={() => onSetActiveTool(activeTool === "date" ? "select" : "date")}
-                className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "date"
                     ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
                     : "text-[#1c1915] hover:bg-[#ede6d9]"
@@ -1550,7 +1543,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 onClick={() =>
                   onSetActiveTool(activeTool === "initials_box" ? "select" : "initials_box")
                 }
-                className={`h-full px-2.5 flex items-center gap-1 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "initials_box"
                     ? "bg-[#2f5d50] text-[#fffaf3] font-semibold"
                     : "text-[#2f5d50] hover:bg-[#ede6d9]"
@@ -1561,7 +1554,13 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
               </button>
 
               <button
-                title={activeTool === "stamp" ? "Click again or press Esc to turn off" : "Place Signature or Stamp"}
+                title={
+                  activeTool === "stamp"
+                    ? "Click again or press Esc to turn off"
+                    : activeStamp
+                      ? `Place Signature or Stamp: ${activeStamp.label}`
+                      : "Place Signature or Stamp"
+                }
                 onClick={() => {
                   if (activeTool === "stamp") {
                     onSetActiveTool("select");
@@ -1572,34 +1571,32 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                   }
                   onSetActiveTool("stamp");
                 }}
-                className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "stamp"
                     ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
                     : "text-[#1c1915] hover:bg-[#ede6d9]"
                 }`}
               >
                 <PenTool className="w-3.5 h-3.5 shrink-0" />
-                <span className="max-w-28 truncate">
-                  {activeStamp ? `Sign (${activeStamp.label})` : "Sign"}
-                </span>
+                <span>Sign</span>
               </button>
 
               <button
                 onClick={onOpenStampModal}
                 title="Manage Signatures & Stamps"
-                className="h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 text-[#6b6459] hover:text-[#1c1915] hover:bg-[#ede6d9] transition cursor-pointer"
+                aria-label="Manage Signatures & Stamps"
+                className="h-full px-1.5 flex items-center justify-center text-[#6b6459] hover:text-[#1c1915] hover:bg-[#ede6d9] transition cursor-pointer shrink-0"
               >
                 <Stamp className="w-3.5 h-3.5 text-[#a67c3d] shrink-0" />
-                <span>Stamps</span>
               </button>
             </div>
 
             {/* Cover & Redact */}
-            <div className="h-8 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
+            <div className="h-7 flex items-center bg-[#f6f1e8] border border-[#cfc4b3] overflow-hidden divide-x divide-[#cfc4b3] shrink-0">
               <button
                 title={activeTool === "whiteout" ? "Click again or press Esc to turn off" : "Whiteout Box"}
                 onClick={() => onSetActiveTool(activeTool === "whiteout" ? "select" : "whiteout")}
-                className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "whiteout"
                     ? "bg-[#c4a265] text-[#0c1f33] font-semibold"
                     : "text-[#1c1915] hover:bg-[#ede6d9]"
@@ -1616,7 +1613,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                     : "True Redact — permanently strips content underneath"
                 }
                 onClick={() => onSetActiveTool(activeTool === "redact" ? "select" : "redact")}
-                className={`h-full px-2.5 flex items-center gap-1.5 text-xs font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`h-full px-1.5 flex items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTool === "redact"
                     ? "bg-[#8f3d32] text-[#fffaf3] font-semibold"
                     : "text-[#8f3d32] hover:bg-[#8f3d32]/10"
@@ -1629,7 +1626,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
 
             <label
               title="Permanently locks form fields, signatures, and edits into the PDF when saving so nothing can be moved or changed later"
-              className="h-8 px-2.5 flex items-center gap-1.5 bg-[#f6f1e8] border border-[#cfc4b3] text-xs font-medium leading-none text-[#1c1915] hover:bg-[#ede6d9] whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-7 px-1.5 flex items-center gap-1 bg-[#f6f1e8] border border-[#cfc4b3] text-[11px] font-medium leading-none text-[#1c1915] hover:bg-[#ede6d9] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <input
                 type="checkbox"
@@ -1638,26 +1635,8 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
                 className="border-[#cfc4b3] bg-[#fffaf3] accent-[#2f5d50]"
               />
               <ShieldCheck className="w-3.5 h-3.5 text-[#2f5d50] shrink-0" />
-              <span>Lock Edits</span>
+              <span>Lock</span>
             </label>
-
-            {onUndo && (
-              <button
-                type="button"
-                onClick={onUndo}
-                disabled={!canUndo}
-                title="Undo last action (⌘Z)"
-                className="undo-prominent-btn h-8 px-2.5 border border-[#a67c3d] flex items-center gap-1.5 text-xs leading-none whitespace-nowrap shrink-0 transition cursor-pointer disabled:pointer-events-none"
-              >
-                <Undo2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Undo</span>
-                {undoCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold leading-none bg-[#0c1f33] text-[#fffaf3]">
-                    {undoCount}
-                  </span>
-                )}
-              </button>
-            )}
           </div>
 
           {/* Contextual Highlight / Shape Controls */}

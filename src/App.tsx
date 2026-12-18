@@ -3319,9 +3319,6 @@ export function App() {
               activeTool={activeTool}
               activeStamp={activeStamp}
               flattenOnSave={flattenOnSave}
-              canUndo={undoStack.length > 0}
-              undoCount={undoStack.length}
-              onUndo={handleUndo}
               onSetActiveTool={setActiveTool}
               onToggleFlattenOnSave={() => setFlattenOnSave((v) => !v)}
               onOpenStampModal={() => setShowStampModal(true)}

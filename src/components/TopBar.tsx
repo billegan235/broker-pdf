@@ -250,9 +250,9 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <>
-      <header className="h-12 shrink-0 bg-[#0c1f33] border-b-2 border-[#c4a265] px-2.5 flex items-center justify-between gap-1.5 select-none overflow-hidden text-[#fffaf3]">
+      <header className="min-h-12 py-1.5 shrink-0 bg-[#0c1f33] border-b-2 border-[#c4a265] px-2 flex flex-wrap items-center justify-between gap-1.5 select-none text-[#fffaf3]">
         {/* Left: Brand Logo, AI, Open, Save, Cloud Sync, E-Sign, Deals */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           <img
             src="./broker-logo.png"
             alt="Broker PDF"
@@ -397,7 +397,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Center: Navigation, Zoom & Prominent Undo/Redo */}
         {hasDocument ? (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1 min-w-0">
             <div
               className="hidden 2xl:block text-xs text-[#cfc4b3] truncate max-w-44 mr-1"
               title={documentName}
@@ -486,7 +486,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Right: Pages / Grid, Markup, Tools, Print, Email */}
         {hasDocument ? (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1 min-w-0">
             <div className="h-8 flex items-center bg-[#16304a] border border-[#c4a265]/35 overflow-hidden divide-x divide-[#c4a265]/25 shrink-0">
               <button
                 onClick={onToggleThumbnails}
@@ -626,7 +626,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </div>
         ) : (
-          <div className="flex items-center justify-end w-28 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {onOpenSafetyModal && (
               <button
                 onClick={onOpenSafetyModal}
