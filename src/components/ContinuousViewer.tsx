@@ -1341,14 +1341,23 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
     return () => container.removeEventListener("scroll", handleScroll);
   }, [pages.length, onCurrentPageChange]);
 
+  const scrollPageIntoContainer = useCallback((el: HTMLElement, behavior: ScrollBehavior = "smooth") => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const targetTop = Math.max(0, container.scrollTop + (elRect.top - containerRect.top) - 16);
+    container.scrollTo({ top: targetTop, behavior });
+  }, []);
+
   // Programmatic jump to page
   useEffect(() => {
     if (!scrollToPageSignal) return;
     const el = pageElMapRef.current.get(scrollToPageSignal.pageNumber);
     if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrollPageIntoContainer(el, "smooth");
     }
-  }, [scrollToPageSignal]);
+  }, [scrollToPageSignal, scrollPageIntoContainer]);
 
   // Delete selected annotation with Backspace / Delete, or Escape to exit placement tool
   useEffect(() => {
@@ -1389,7 +1398,7 @@ export const ContinuousViewer: React.FC<ContinuousViewerProps> = ({
 
   return (
     <div
-      className="relative flex-1 flex flex-col bg-[#f6f1e8] overflow-hidden"
+      className="relative flex-1 min-h-0 min-w-0 flex flex-col bg-[#f6f1e8] overflow-hidden"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes(BROKER_TAB_DRAG_MIME)) {
           e.preventDefault();
